@@ -1,4 +1,6 @@
-# smooth-jazz
+# smooth-jazz (Python version)
+
+The original Python renderer, kept for reference. The main app is now the JavaScript version in the folder above.
 
 A small desktop window for rendering the Blebbing soundscape (heartbeat, drone, pad,
 noise bed, distant radio crackle) to a WAV file, without editing the script.
