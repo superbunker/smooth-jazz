@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>smooth-jazz</title>
+<meta name="claude:search" content="A generative drone machine that renders long ambient pieces in the browser: heartbeat, drone, pads, AM and shortwave radio noise, space weather and transmissions, all tuned to one key and locked to a tempo grid. Set seed, length, BPM, key and layer levels, then render and listen. Dark panel of sliders and checkboxes with an audio player.">
 <style>
-  :root { --bg: #14161a; --panel: #1c1f25; --line: #2b2f37; --text: #e4e1da; --dim: #8b8f98; --accent: #d9a45b; --accent2: #7fb0a8; }
+  :root { color-scheme: dark; --bg: #14161a; --panel: #1c1f25; --line: #2b2f37; --text: #e4e1da; --dim: #8b8f98; --accent: #d9a45b; --accent2: #7fb0a8; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 28px 22px 60px; }
@@ -1093,7 +1094,7 @@ $('render').onclick = () => {
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(new Blob([m.wav], { type: 'audio/wav' }));
       const i = m.info, name = `smooth-jazz_${i.seed}_${i.bpm}bpm_${i.key.replace(' ', '-').replace('#', 'sharp')}.wav`;
-      $('player').src = url; $('save').href = url; $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
+      $('player').src = url; $('save').href = url; if (window.top !== window) $('save').style.display = 'none';   // framed pages (artifacts) can't start downloads $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
       $('result').style.display = 'block';
       $('msg').textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(1)} s.`;
       const mins = Math.floor(i.seconds / 60), secs = Math.round(i.seconds % 60);
