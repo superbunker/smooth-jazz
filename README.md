@@ -1,0 +1,71 @@
+# smooth-jazz
+
+A drone machine on a tempo grid. It renders long, slowly changing pieces to WAV: a heartbeat, a low drone,
+open chords, radio noise, a distant shortwave station, space weather and transmissions. Everything is tuned
+to one key, and everything sits on one tempo. Slow things change on bar lines, and hits land on beats.
+
+It grew from `audio-blebbing/blebbing_sound.py` (now in [`python/`](python/)) and borrows layers from
+`ghost_shortwave` (the junkyard station, orbital hotel) and haunt.
+
+## Use it
+
+Double-click **`index.html`**. It opens in your browser and needs no install or internet connection.
+Set the parameters, click **Render**, listen, then **Save WAV**. Settings are remembered in that browser.
+
+From the terminal (Node 18 or newer):
+
+    node bin/render.mjs --seed 7 --minutes 6 --bpm 140 --key D --scale minor --out renders/
+    node bin/render.mjs --layers heart=1,drone=1,am=1.5,broadcast=1,tape=0.6
+    node bin/render.mjs --all          # every layer at level 1
+
+## Parameters
+
+| | |
+|---|---|
+| **seed** | everything follows from it. The same seed and settings always give the same piece. |
+| **minutes** | rounded to a whole number of 4-bar phrases (up to 12) |
+| **BPM** | the grid. Default 140. |
+| **key, scale** | major or minor; "from the seed" lets the seed pick the key |
+| **mood** | serene to ominous: the drone darkens and grits up, the pad recedes |
+| **wet** | dry to wet: more crackle, radio, weather and transmissions |
+| **pulse** | calm to driving: the heart can double its rate, and the sequencer plays more often |
+| **reverb, width** | how much space, and how wide the stereo image is |
+
+Mood, wet and pulse set the centre of three slow curves. They wander around that value and turn on bar lines every few dozen bars.
+
+## Layers
+
+Each layer has an on/off switch and a level (0.05 to 2). Each draws from its own random stream, so switching
+one on or off leaves the rest of the piece unchanged.
+
+| layer | what it is |
+|---|---|
+| heartbeat | lub on a beat, dub a 16th, 8th or dotted 8th later. It beats every bar (or every 2 beats or 2 bars), whichever is closest to a resting heart rate. |
+| drone | root, root and fifth. The two roots are detuned to beat once every two bars, and the whole drone swells over 8 bars. |
+| pad | five sine voices per chord; chords change every 16, 24 or 32 bars and cross-fade over the bar line |
+| noise bed | band-passed noise with its centre sweeping, in whole bars |
+| dream crackle | faint distant static. Each spell opens with a pop on a 16th. |
+| AM noise | hiss that fades every 4 bars, mains hum on the root, whistles held on notes, dial sweeps that start on a beat and glide onto a note, static crashes on beats |
+| shortwave broadcast | the junkyard station from ghost_shortwave, retuned to the key: loops of 1, 2 or 4 bars, cut on bar lines and slowed by whole octaves so they stay on the grid |
+| stretched station | a second or two of the station smeared out over 8 or 16 bars |
+| space weather | whistlers falling onto a note, trills in 16ths or 32nds, heterodynes, crashes on beats, flares pulsing in 8ths |
+| shimmer pad | orbital hotel's detuned space pad, breathing on the half bar |
+| sequencer | a 16th-note arpeggio through the current chord, echoing a dotted 8th left and a quarter right |
+| transmissions | chime and PA voice, quindar beeps, modem and data-tape chirps. Every tone is a note of the key, and voices speak in 16ths. |
+| tape | wow, saturation, hiss, dropouts and stutters on the 16th grid |
+
+The station is made a clip at a time (about 16 bars), so the broadcast and stretched-station layers add the
+most render time. A 6-minute piece with every layer takes about 20 seconds.
+
+## Files
+
+```
+index.html        the app: open it in a browser (the engine is inlined into it)
+engine.js         the sound engine: one file, no dependencies; runs in a worker, in Node, or on a page
+bin/render.mjs    command-line WAV renderer
+test/test.mjs     checks determinism, layer independence, hits on the grid and pitches in the key (node test/test.mjs, ~15 s)
+tools/inline.mjs  after editing engine.js, run: node tools/inline.mjs   (copies it into index.html)
+python/           the original Python renderer and Tkinter window
+```
+
+Rendered WAVs and the `renders/` folder are ignored by git.
