@@ -3,8 +3,11 @@
 // stretched station, space weather, shimmer pad, sequencer, transmissions and tape (from ghost_shortwave / haunt).
 // Everything is tuned to one key and placed on one tempo grid: slow things turn on bar lines, hits land on beats.
 //
+// It plays as an endless stream, made 4 bars at a time (Stream), or renders a fixed length to WAV (render), which is
+// simply the first N bars of the same stream.
+//
 // One file, three ways to run it:
-//   Web Worker  load this file's text as a worker; post { cmd: 'render', options }, get progress and a WAV back
+//   Web Worker  load this file's text as a worker; the protocol is at the bottom of the file
 //   Node        const { render, toWav } = require('./engine.js')      (bin/render.mjs writes WAVs)
 //   page        <script src=engine.js> defines globalThis.SmoothJazz
 //
@@ -12,7 +15,7 @@
 // Each layer draws from its own random stream, so switching one layer on or off leaves the others as they were.
 (function (root) {
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '2.0.0';
 const TAU = 2 * Math.PI;
 let SR = 44100;            // the broadcast clips are made at 22050 (see atRate) and upsampled
 const F = n => new Float32Array(Math.max(0, n | 0));
@@ -85,22 +88,14 @@ const bp = (x, lo, hi, o = 2) => lp(hp(x, lo, o), hi, o);
 function lpIn(x, f) { new Biquad().run(x, coefs('lp', f, Math.SQRT1_2), x); return x; }
 function hpIn(x, f) { new Biquad().run(x, coefs('hp', f, Math.SQRT1_2), x); return x; }
 function bpIn(x, lo, hi) { return lpIn(hpIn(x, lo), hi); }
-// a filter whose frequency (and Q) move over time: one coefficient set per block
-function sweep(x, type, fFn, Q, block = 256, out = F(x.length)) {
+// a filter whose frequency (and Q) move over time: one coefficient set per block. abs0 is the absolute sample
+// position of x[0], so blocks fall on the same boundaries whichever chunk renders them.
+function sweep(x, type, fFn, Q, block = 256, out = F(x.length), abs0 = 0) {
   const b = new Biquad();
-  for (let i = 0; i < x.length; i += block) b.run(x, coefs(type, fFn(i), typeof Q === 'function' ? Q(i) : Q), out, i, Math.min(x.length, i + block));
+  for (let i = 0; i < x.length;) { const e = Math.min(x.length, i + block - ((abs0 + i) % block)); b.run(x, coefs(type, fFn(i), typeof Q === 'function' ? Q(i) : Q), out, i, e); i = e; }
   return out;
 }
 function fbDelay(x, D, fb, damp = .5) { const y = F(x.length); let z = 0; for (let i = 0; i < x.length; i++) { const d = i >= D ? y[i - D] : 0; z = d * (1 - damp) + z * damp; y[i] = x[i] + z * fb; } return y; }
-// Freeverb-style reverb: 8 damped combs and 4 allpasses. spread offsets the delay lengths for the second channel.
-function freeverb(x, size = .88, damp = .45, spread = 0) {
-  const combs = [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116].map(l => Math.floor((l + spread) * SR / 44100 * 1.6));
-  const aps = [556, 441, 341, 225].map(l => Math.floor((l + spread) * SR / 44100));
-  const n = x.length, out = F(n);
-  for (const L of combs) { const buf = F64(L); let p = 0, z = 0; for (let i = 0; i < n; i++) { const y = buf[p]; z = y * (1 - damp) + z * damp; buf[p] = x[i] * .015 + z * size; out[i] += y; if (++p >= L) p = 0; } }
-  for (const L of aps) { const buf = F64(L); let p = 0; for (let i = 0; i < n; i++) { const b = buf[p], y = -out[i] + b; buf[p] = out[i] + b * .5; out[i] = y; if (++p >= L) p = 0; } }
-  return out;
-}
 
 // ---------------- FFT / STFT / Hilbert / stretch ----------------
 function fft(re, im, inv) {
@@ -203,18 +198,6 @@ function grid(bpm) {
   };
 }
 
-// a smooth 0..1 curve: random points every few bars (always on a multiple of 4 bars), eased between
-function macroCurve(r, nBars, bias, swing, everyBars, g) {
-  const pts = [0]; while (pts[pts.length - 1] < nBars) pts.push(pts[pts.length - 1] + Math.max(4, 4 * Math.round(everyBars * r.uniform(.6, 1.4) / 4)));
-  const vals = pts.map(() => clamp(bias + r.uniform(-1, 1) * swing, 0, 1)), at = pts.map(b => g.barAt(b));
-  let k = 0;
-  return i => {
-    if (i < at[k]) k = 0;
-    while (k < at.length - 2 && at[k + 1] <= i) k++;
-    return lerp(vals[k], vals[k + 1], smoothstep((i - at[k]) / (at[k + 1] - at[k])));
-  };
-}
-
 const LAYERS = [
   // id, name, salt (its own random stream), default level, which group, what it is
   { id: 'heart', name: 'heartbeat', salt: 101, def: 1, group: 'blebbing', desc: 'lub on the beat, dub just after; the pulse can double it' },
@@ -254,58 +237,144 @@ function normalizeOptions(p = {}) {
   return o;
 }
 
-// the shared structure every layer reads: tempo, key, drift curves, chord sections, and the mix buses
-function plan(opts) {
-  const o = normalizeOptions(opts), rs = RNG(hash32(o.seed, 0));
-  const keyDraw = rs.int(0, 12), key = o.key === null ? keyDraw : o.key;
-  const t = tuning(key, o.scale), g = grid(o.bpm);
-  const nBars = Math.max(4, 4 * Math.round(o.minutes * 60 / g.bar / 4)), N = g.barAt(nBars);
-  const mac = {};
-  for (const [k, every, swing] of [['mood', 32, .18], ['wet', 24, .25], ['pulse', 32, .25]]) mac[k] = macroCurve(rs, nBars, o[k], swing, every, g);
-  const sections = []; let b = 0, ci = 0;
-  while (b < nBars) {
-    const len = rs.choice([16, 24, 32]);
-    sections.push({ b0: b, b1: Math.min(nBars, b + len), ci, chord: t.chords[ci] });
-    b += len; ci = rs.choice(t.chords.map((_, i) => i).filter(i => i !== ci));
+// =====================================================================
+//  TIMELINE: the endless structure every layer reads
+// =====================================================================
+const CHUNK = 4;      // bars per chunk: the stream renders, and live changes take effect, 4 bars at a time
+const CARRY = 20;     // bars a sound may ring on past the end of the chunk that started it
+const VERB_K = 1.8;   // reverb return level at reverb = 1: the send/return peak ratio the one-shot version measured (1.5 to 2.2)
+const CHORD_NAMES = { major: ['I maj7', 'vi7', 'IV maj9', 'V sus'], minor: ['i m9', 'VI maj7', 'iv m9', 'VII add9'] };
+
+// Drift curves and chord sections, laid out bar by bar from the seed as far ahead as anything asks.
+// A curve is its bias (live: read from the options each time) plus seeded wander, turning on multiples of 4 bars.
+class Timeline {
+  constructor(o, t, g) {
+    this.o = o; this.t = t; this.g = g; this.curves = {}; this.sections = []; this.cr = RNG(hash32(o.seed, 14));
+    for (const [k, every, swing, salt] of [['mood', 32, .18, 11], ['wet', 24, .25, 12], ['pulse', 32, .25, 13]]) {
+      const r = RNG(hash32(o.seed, salt)); this.curves[k] = { every, swing, r, bars: [0], u: [r.uniform(-1, 1)], at: [0], k: 0 };
+    }
   }
-  const chordAt = bar => { for (const s of sections) if (bar < s.b1) return s.chord; return sections[sections.length - 1].chord; };
-  return {
-    o, t, g, nBars, N, mac, sections, chordAt, events: {},
-    dry: [F(N), F(N)], send: [F(N), F(N)],
-    clipCache: [], nClips: clamp(Math.ceil(nBars / 32), 1, 3), clipBars: clamp(Math.floor(40 / g.bar), 4, 16),
-  };
+  curve(name, i) {
+    const c = this.curves[name], g = this.g, bar = i / (g.bar * SR);
+    while (c.bars[c.bars.length - 1] <= bar + 1) { const b = c.bars[c.bars.length - 1] + Math.max(4, 4 * Math.round(c.every * c.r.uniform(.6, 1.4) / 4)); c.bars.push(b); c.u.push(c.r.uniform(-1, 1)); c.at.push(g.barAt(b)); }
+    if (i < c.at[c.k]) c.k = 0;
+    while (c.at[c.k + 1] <= i) c.k++;
+    return clamp(this.o[name] + lerp(c.u[c.k], c.u[c.k + 1], smoothstep((i - c.at[c.k]) / (c.at[c.k + 1] - c.at[c.k]))) * c.swing, 0, 1);
+  }
+  extend(bar) {
+    while (!this.sections.length || this.sections[this.sections.length - 1].b1 <= bar) {
+      const p = this.sections[this.sections.length - 1], ci = p ? this.cr.choice(this.t.chords.map((_, i) => i).filter(i => i !== p.ci)) : 0, b0 = p ? p.b1 : 0;
+      this.sections.push({ idx: this.sections.length, b0, b1: b0 + this.cr.choice([16, 24, 32]), ci, chord: this.t.chords[ci] });
+    }
+  }
+  sectionsIn(b0, b1) { this.extend(b1); return this.sections.filter(s => s.b1 > b0 && s.b0 < b1); }
+  chordAt(bar) { this.extend(bar); return this.sections.find(s => bar < s.b1); }
 }
 
-// ---------------- adding sound to the buses ----------------
+// reverb that keeps its state from chunk to chunk: 8 damped combs and 4 allpasses
+class Reverb {
+  constructor(spread = 0) {
+    this.combs = [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116].map(l => ({ buf: F64(Math.floor((l + spread) * SR / 44100 * 1.6)), p: 0, z: 0 }));
+    this.aps = [556, 441, 341, 225].map(l => ({ buf: F64(Math.floor((l + spread) * SR / 44100)), p: 0 }));
+  }
+  run(x, size = .88, damp = .45) {
+    const n = x.length, out = F(n);
+    for (const c of this.combs) { const buf = c.buf, L = buf.length; let p = c.p, z = c.z; for (let i = 0; i < n; i++) { const y = buf[p]; z = y * (1 - damp) + z * damp; buf[p] = x[i] * .015 + z * size; out[i] += y; if (++p >= L) p = 0; } c.p = p; c.z = z; }
+    for (const a of this.aps) { const buf = a.buf, L = buf.length; let p = a.p; for (let i = 0; i < n; i++) { const b = buf[p], y = -out[i] + b; buf[p] = out[i] + b * .5; out[i] = y; if (++p >= L) p = 0; } a.p = p; }
+    return out;
+  }
+}
+
+// =====================================================================
+//  STREAM: an endless piece, made CHUNK bars at a time
+// =====================================================================
+// Continuous layers (drone, pad, bed, hum, hiss, shimmer) compute their waves from absolute time, with a bar of
+// pre-roll so their filters are settled, so chunks join without a seam. Event layers start the events that fall
+// in this chunk; anything that rings on past its end carries into the next chunks. Reverb, tape and the
+// compressor keep their state. Changes made with set() apply from the next chunk.
+class Stream {
+  constructor(opts) {
+    const o = normalizeOptions(opts), keyDraw = RNG(hash32(o.seed, 0)).int(0, 12);
+    this.o = o; this.t = tuning(o.key === null ? keyDraw : o.key, o.scale); this.g = grid(o.bpm);
+    this.tl = new Timeline(o, this.t, this.g); this.k = 0; this.states = {}; this.clips = new Map(); this.carry = null;
+    this.verb = [new Reverb(0), new Reverb(23)]; this.lv = 0; this.thr = null; this.makeup = null;
+  }
+  get info() { return { version: VERSION, seed: this.o.seed, bpm: this.o.bpm, key: this.t.name, chunkBars: CHUNK, chunkSeconds: CHUNK * this.g.bar }; }
+  // live changes: layer levels, mood / wet / pulse, reverb, width. Seed, tempo, key and scale need a new Stream.
+  set(p = {}) {
+    const n = normalizeOptions(Object.assign({}, this.o, p, { seed: this.o.seed, bpm: this.o.bpm, key: this.o.key, scale: this.o.scale, layers: Object.assign({}, this.o.layers, p.layers || {}) }));
+    for (const k of ['layers', 'mood', 'wet', 'pulse', 'reverb', 'width', 'masterDb']) this.o[k] = n[k];
+  }
+  next(say = () => {}) {
+    const { g, o } = this, b0 = this.k * CHUNK, b1 = b0 + CHUNK, i0 = g.barAt(b0), i1 = g.barAt(b1), n = i1 - i0, len = g.barAt(b1 + CARRY) - i0, k = this.k;
+    const ctx = {
+      o, t: this.t, g, tl: this.tl, k, b0, b1, i0, i1, n, len, pre: Math.min(i0, g.barAt(1)), dry: [F(len), F(len)], send: [F(len), F(len)], events: {}, say, stream: this,
+      mac: { mood: i => this.tl.curve('mood', i), wet: i => this.tl.curve('wet', i), pulse: i => this.tl.curve('pulse', i) },
+      rng: salt => RNG(hash32(hash32(o.seed, salt), k + 1)),        // this chunk's draws for a layer
+      fixed: salt => RNG(hash32(o.seed, salt)),                       // the same draws every chunk: a layer's constants
+      state: salt => (this.states[salt] = this.states[salt] || {}),   // what a layer remembers between chunks
+    };
+    if (this.carry) for (let c = 0; c < 2; c++) { ctx.dry[c].set(this.carry.dry[c].subarray(0, len)); ctx.send[c].set(this.carry.send[c].subarray(0, len)); }
+    const active = LAYERS.filter(l => l.id !== 'tape' && o.layers[l.id] > 0);
+    for (const l of active) { say(l.name); LAYER_FN[l.id](ctx, o.layers[l.id]); }
+    this.carry = { dry: ctx.dry.map(x => x.slice(n)), send: ctx.send.map(x => x.slice(n)) };
+    const L = ctx.dry[0].slice(0, n), R = ctx.dry[1].slice(0, n);
+    const wl = this.verb[0].run(ctx.send[0].subarray(0, n)), wr = this.verb[1].run(ctx.send[1].subarray(0, n)), vg = o.reverb * VERB_K;
+    if (vg > 0) for (let i = 0; i < n; i++) { L[i] += wl[i] * vg; R[i] += wr[i] * vg; }
+    tape(ctx, o.layers.tape, L, R);
+    if (!o._raw) this.master(L, R, i0);
+    this.k++;
+    return { L, R, sr: SR, bar0: b0, bars: CHUNK, chord: CHORD_NAMES[this.t.scale][this.tl.chordAt(b0).ci], layers: active.map(l => l.id).concat(o.layers.tape > 0 ? ['tape'] : []), events: ctx.events };
+  }
+  // gentle compressor (follow the level, pull loud parts down), then a soft clip. The drive into the clip is set from
+  // each chunk's loudest moment: a louder chunk lowers it at once, a quieter one lets it creep back up.
+  master(L, R, i0) {
+    const n = L.length, a = .0005, samp = [];
+    let lv = this.lv;
+    for (let i = 0; i < n; i++) { lv = a * Math.max(Math.abs(L[i]), Math.abs(R[i])) + (1 - a) * lv; if ((i & 31) === 0) samp.push(lv); }
+    samp.sort((p, q) => p - q);
+    const pct = Math.max(1e-6, samp[Math.floor(.7 * (samp.length - 1))] || 0);
+    this.thr = this.thr === null ? pct : .8 * this.thr + .2 * pct;
+    const thr = this.thr, gn = new Float32Array(n); lv = this.lv; let pk = 1e-9;
+    for (let i = 0; i < n; i++) { lv = a * Math.max(Math.abs(L[i]), Math.abs(R[i])) + (1 - a) * lv; gn[i] = Math.min(1, Math.pow(thr / (lv + 1e-9), .4)) * 1.2; pk = Math.max(pk, Math.abs(L[i]) * gn[i], Math.abs(R[i]) * gn[i]); }
+    this.lv = lv;
+    const want = Math.min(20, 1.1 / pk), from = this.makeup === null ? want : this.makeup, to = Math.min(want, from * 1.1), start = to < from ? to : from;
+    this.makeup = to;
+    const out = Math.pow(10, this.o.masterDb / 20);
+    for (let i = 0; i < n; i++) {
+      const m = start + (to - start) * i / n, tt = (i0 + i) / SR, fade = Math.min(1, tt / 6);
+      L[i] = Math.tanh(L[i] * gn[i] * m) * out * fade; R[i] = Math.tanh(R[i] * gn[i] * m) * out * fade;
+    }
+  }
+}
+
+// ---------------- adding sound to the chunk's buses (positions are absolute sample indices) ----------------
 function panGains(p, width) { p = clamp(p, -1, 1) * width; return [Math.cos((p + 1) * Math.PI / 4), Math.sin((p + 1) * Math.PI / 4)]; }
 function addMono(ctx, x, at, p, gain, send = 0) {
-  const [gl, gr] = panGains(p, ctx.o.width), s0 = Math.floor(at), [dl, dr] = ctx.dry, [sl, sr] = ctx.send, e = Math.min(x.length, ctx.N - s0);
-  for (let k = Math.max(0, -s0); k < e; k++) {
-    const v = x[k] * gain, i = s0 + k; dl[i] += v * gl; dr[i] += v * gr;
-    if (send) { sl[i] += v * gl * send; sr[i] += v * gr * send; }
-  }
+  const [gl, gr] = panGains(p, ctx.o.width), s0 = Math.floor(at) - ctx.i0, [dl, dr] = ctx.dry, [sl, sr] = ctx.send, e = Math.min(x.length, ctx.len - s0);
+  for (let k = Math.max(0, -s0); k < e; k++) { const v = x[k] * gain, i = s0 + k; dl[i] += v * gl; dr[i] += v * gr; if (send) { sl[i] += v * gl * send; sr[i] += v * gr * send; } }
 }
-function addStereo(ctx, L, R, at, gain, send = 0) {   // width narrows the stereo image towards the middle
-  const w = ctx.o.width, s0 = Math.floor(at), [dl, dr] = ctx.dry, [sl, sr] = ctx.send, e = Math.min(L.length, ctx.N - s0);
-  for (let k = Math.max(0, -s0); k < e; k++) {
-    const m = (L[k] + R[k]) / 2, s = (L[k] - R[k]) / 2 * w, l = (m + s) * gain, r = (m - s) * gain, i = s0 + k;
-    dl[i] += l; dr[i] += r; if (send) { sl[i] += l * send; sr[i] += r * send; }
-  }
+function addStereo(ctx, L, R, at, gain, send = 0) {   // width narrows the image towards the middle
+  const w = ctx.o.width, s0 = Math.floor(at) - ctx.i0, [dl, dr] = ctx.dry, [sl, sr] = ctx.send, e = Math.min(L.length, ctx.len - s0);
+  for (let k = Math.max(0, -s0); k < e; k++) { const m = (L[k] + R[k]) / 2, s = (L[k] - R[k]) / 2 * w, l = (m + s) * gain, r = (m - s) * gain, i = s0 + k; dl[i] += l; dr[i] += r; if (send) { sl[i] += l * send; sr[i] += r * send; } }
 }
-function addChannel(ctx, c, x, send = 0) { const d = ctx.dry[c], s = ctx.send[c]; for (let i = 0; i < Math.min(x.length, ctx.N); i++) { d[i] += x[i]; if (send) s[i] += x[i] * send; } }
+// continuous layers render the chunk plus its pre-roll; only the chunk itself is added
+function addWin(ctx, x, p, gain, send = 0) { const [gl, gr] = panGains(p, ctx.o.width), { pre, n } = ctx, [dl, dr] = ctx.dry, [sl, sr] = ctx.send; for (let j = 0; j < n; j++) { const v = x[pre + j] * gain; dl[j] += v * gl; dr[j] += v * gr; if (send) { sl[j] += v * gl * send; sr[j] += v * gr * send; } } }
+function addWinCh(ctx, c, x, send = 0) { const d = ctx.dry[c], s = ctx.send[c], { pre, n } = ctx; for (let j = 0; j < n; j++) { d[j] += x[pre + j]; if (send) s[j] += x[pre + j] * send; } }
+function addWinStereo(ctx, L, R, gain, send = 0) { const w = ctx.o.width, { pre, n } = ctx, [dl, dr] = ctx.dry, [sl, sr] = ctx.send; for (let j = 0; j < n; j++) { const a = L[pre + j], b = R[pre + j], m = (a + b) / 2, s = (a - b) / 2 * w, l = (m + s) * gain, r = (m - s) * gain; dl[j] += l; dr[j] += r; if (send) { sl[j] += l * send; sr[j] += r * send; } } }
 
 // =====================================================================
 //  BLEBBING LAYERS (ported from blebbing_sound.py, then put on the grid)
 // =====================================================================
 // heartbeat: lub on a beat, dub a 16th, 8th or dotted 8th later (whichever is nearest the original 0.27 s).
-// The heart beats every bar, every two beats, or every two bars: whichever is nearest a resting heart rate,
+// It beats every bar, every two beats, or every two bars: whichever is nearest a resting heart rate,
 // and a high pulse curve pushes it to the faster choice.
-function heart(ctx, r, lvl) {
-  const { g, mac } = ctx, n = Math.round(.45 * SR), th = F(n), k = Math.log(36 / 95) / .2; let ph = 0;
+function heart(ctx, lvl) {
+  const { g, mac } = ctx, r = ctx.rng(101), n = Math.round(.45 * SR), th = F(n), k = Math.log(36 / 95) / .2; let ph = 0;
   for (let j = 0; j < n; j++) { const t = j / SR, f = 95 * Math.exp(k * Math.min(t, .2)); ph += TAU * f / SR; th[j] = Math.sin(ph) * Math.min(1, t / .012) * Math.exp(-t / .07); }
   const dub = [.25, .5, .75, 1].map(m => m * g.beat).reduce((a, b) => Math.abs(b - .27) < Math.abs(a - .27) ? b : a);
   let hits = 0;
-  for (let kb = 0; kb < ctx.nBars * 4; kb++) {
+  for (let kb = ctx.b0 * 4; kb < ctx.b1 * 4; kb++) {
     const i = g.beatAt(kb), p = mac.pulse(i), per = clamp(Math.pow(2, Math.round(Math.log2(g.bpm / (30 + 30 * p)))), 1, 8);
     if (kb % per) continue;
     const w = (.75 + .5 * p + .2 * mac.mood(i)) * r.uniform(.9, 1.05) * .55 * lvl;
@@ -315,64 +384,67 @@ function heart(ctx, r, lvl) {
 }
 
 // drone: root, root again and a fifth. The second root is detuned so the two beat exactly once every two bars.
-function drone(ctx, r, lvl) {
-  const { g, mac, N, t } = ctx, R0 = t.rootHz, x = F(N), beatHz = 1 / (2 * g.bar);
+function drone(ctx, lvl) {
+  const { g, mac, t, i0, n, pre } = ctx, p0 = i0 - pre, m = pre + n, x = F(m), R0 = t.rootHz, beatHz = 1 / (2 * g.bar), r = ctx.fixed(102);
   for (const [ratio, gain] of [[1, .14], [1 + beatHz / R0, .12], [1.498, .08]]) {
-    const f0 = R0 * ratio, vr = r.uniform(.02, .06); let a = r.uniform(0, 6.3), b = r.uniform(0, 6.3), m = 0;
-    for (let i = 0; i < N; i++) {
-      if ((i & 63) === 0) m = mac.mood(i) * .4;            // the ominous end blends triangle towards saw
-      const f = f0 * (1 + .002 * Math.sin(TAU * vr * i / SR)), d = TAU * f / SR;
-      a += d; b += d; if (a > TAU) a -= TAU; if (b > TAU) b -= TAU;
+    const f0 = R0 * ratio, vr = r.uniform(.02, .06), pa = r.uniform(0, 6.3), pb = r.uniform(0, 6.3), A = f0 * .002 / vr; let mm = 0;
+    for (let j = 0; j < m; j++) {
+      const i = p0 + j, tt = i / SR; if ((j & 63) === 0) mm = mac.mood(i) * .4;   // the ominous end blends triangle towards saw
+      const base = TAU * f0 * tt - A * Math.cos(TAU * vr * tt);                     // phase with a slow vibrato, from absolute time
+      let a = (base + pa) % TAU; if (a < 0) a += TAU; let b = (base + pb) % TAU; if (b < 0) b += TAU;
       const tri = 2 * Math.abs(a / Math.PI - 1) - 1, sw = b / Math.PI - 1;
-      x[i] += (tri + (sw - tri) * m) * gain;
+      x[j] += (tri + (sw - tri) * mm) * gain;
     }
   }
   const lfo = g.syncHz(.04);
-  sweep(x, 'lp', i => lerp(170, 420, mac.mood(i)) + 80 * Math.sin(TAU * lfo * i / SR), i => lerp(3, 7, mac.mood(i)), 256, x);
+  sweep(x, 'lp', j => lerp(170, 420, mac.mood(p0 + j)) + 80 * Math.sin(TAU * lfo * (p0 + j) / SR), j => lerp(3, 7, mac.mood(p0 + j)), 256, x, p0);
   const P = g.barAt(8);
-  for (let i = 0; i < N; i++) x[i] *= .85 + .15 * Math.cos(TAU * i / P);   // rolls in and out over 8 bars
-  addMono(ctx, x, 0, 0, 1.6 * lvl);
+  for (let j = 0; j < m; j++) x[j] *= .85 + .15 * Math.cos(TAU * (p0 + j) / P);   // rolls in and out over 8 bars
+  addWin(ctx, x, 0, 1.6 * lvl);
 }
 
 // pad: five sine voices per chord, each with a slow tremolo that repeats in whole bars; chords cross-fade over the bar line
-function pad(ctx, r, lvl) {
-  const { g, mac, N, t, sections } = ctx, L = F(N), R = F(N), xf = Math.max(1, Math.round(9 / g.bar)) * g.bar, gains = [.02, .016, .016, .01, .008];
-  for (const s of sections) {
-    const st = s.b0 * g.bar, en = s.b1 * g.bar, i0 = Math.max(0, Math.floor((st - xf / 2) * SR)), i1 = Math.min(N, Math.ceil((en + xf / 2) * SR));
+function pad(ctx, lvl) {
+  const { g, mac, t, o, i0, i1, n, pre } = ctx, p0 = i0 - pre, m = pre + n, L = F(m), R = F(m), xf = Math.max(1, Math.round(9 / g.bar)) * g.bar, gains = [.02, .016, .016, .01, .008];
+  for (const s of ctx.tl.sectionsIn(Math.max(0, ctx.b0 - 8), ctx.b1 + 8)) {
+    const st = s.b0 * g.bar, en = s.b1 * g.bar, ja = Math.max(p0, Math.floor((st - xf / 2) * SR)) - p0, jb = Math.min(i1, Math.ceil((en + xf / 2) * SR)) - p0;
+    if (jb <= ja) continue;
+    const r = RNG(hash32(hash32(o.seed, 103), s.idx + 1));
     s.chord.forEach((semi, v) => {
       const f = t.hz(semi, 4) * Math.pow(2, r.normal(0, 4) / 1200), tr = g.syncHz(.03 + v * .017), tp = r.uniform(0, 6.3), vp = r.uniform(0, 6.3), gv = gains[v % 5];
-      const [gl, gr] = panGains(-.7 + 1.4 * v / Math.max(1, s.chord.length - 1), ctx.o.width);
-      for (let i = i0; i < i1; i++) {
-        const tt = i / SR, w = smoothstep((tt - st + xf / 2) / xf) * (1 - smoothstep((tt - en + xf / 2) / xf));
+      const [gl, gr] = panGains(-.7 + 1.4 * v / Math.max(1, s.chord.length - 1), o.width);
+      for (let j = ja; j < jb; j++) {
+        const tt = (p0 + j) / SR, w = smoothstep((tt - st + xf / 2) / xf) * (1 - smoothstep((tt - en + xf / 2) / xf));
         const y = Math.sin(TAU * f * tt + vp) * (1 + .9 * Math.sin(TAU * tr * tt + tp)) * gv * w;
-        L[i] += y * gl; R[i] += y * gr;
+        L[j] += y * gl; R[j] += y * gr;
       }
     });
   }
   lpIn(L, 1400); lpIn(R, 1400);
-  for (let i = 0; i < N; i += 64) { const lv = (1 - .6 * mac.mood(i)) * 1.6 * lvl; for (let k = i; k < Math.min(N, i + 64); k++) { L[k] *= lv; R[k] *= lv; } }
-  addChannel(ctx, 0, L, 1); addChannel(ctx, 1, R, 1);
+  for (let j = 0; j < m; j += 64) { const lv = (1 - .6 * mac.mood(p0 + j)) * 1.6 * lvl; for (let q = j; q < Math.min(m, j + 64); q++) { L[q] *= lv; R[q] *= lv; } }
+  addWinCh(ctx, 0, L, 1); addWinCh(ctx, 1, R, 1);
 }
 
 // noise bed: band-passed noise, its centre sweeping once every few bars
-function bed(ctx, r, lvl) {
-  const { g, mac, N } = ctx, rate = g.syncHz(.05);
+function bed(ctx, lvl) {
+  const { g, mac, i0, n, pre } = ctx, p0 = i0 - pre, m = pre + n, r = ctx.rng(104), rate = g.syncHz(.05);
   for (let c = 0; c < 2; c++) {
-    const x = r.noise(N), m = c ? 1.04 : 1;
-    sweep(x, 'bp', i => (600 + 150 * Math.sin(TAU * rate * i / SR)) * m, 7, 256, x);
-    for (let i = 0; i < N; i += 64) { const lv = lerp(.011, .022, mac.wet(i)) * .9 * lvl; for (let k = i; k < Math.min(N, i + 64); k++) x[k] *= lv; }
-    addChannel(ctx, c, x);
+    const x = r.noise(m), mul = c ? 1.04 : 1;
+    sweep(x, 'bp', j => (600 + 150 * Math.sin(TAU * rate * (p0 + j) / SR)) * mul, 7, 256, x, p0);
+    for (let j = 0; j < m; j += 64) { const lv = lerp(.011, .022, mac.wet(p0 + j)) * .9 * lvl; for (let q = j; q < Math.min(m, j + 64); q++) x[q] *= lv; }
+    addWinCh(ctx, c, x);
   }
 }
 
 // dream crackle: spells of faint radio static. Each spell opens with a pop on a 16th and drops a few more pops on 16ths;
 // the clicks in between stay random, and the spell drifts in and out like a weak station.
-function crackle(ctx, r, lvl) {
-  const { g, mac, N } = ctx, s16 = g.beat / 4, snap = t => Math.ceil(t / s16 - 1e-9) * s16;
-  const cn = Math.round(.004 * SR), click = F(cn); for (let k = 0; k < cn; k++) click[k] = r.normal() * Math.exp(-k / (.0008 * SR));
-  let t = snap(r.uniform(2, 8)), spells = 0;
-  while (t < N / SR) {
-    const i = Math.round(t * SR), dur = r.uniform(.6, 3.5), n = Math.round(dur * SR), x = F(n + cn), acc = F(n + cn);
+function crackle(ctx, lvl) {
+  const { g, mac, i1 } = ctx, r = ctx.rng(105), fx = ctx.fixed(105), st = ctx.state(105), s16 = g.beat / 4, snap = t => Math.ceil(t / s16 - 1e-9) * s16;
+  const cn = Math.round(.004 * SR), click = F(cn); for (let k = 0; k < cn; k++) click[k] = fx.normal() * Math.exp(-k / (.0008 * SR));
+  if (st.t === undefined) st.t = snap(fx.uniform(2, 8));
+  let spells = 0;
+  while (st.t < i1 / SR) {
+    const i = Math.round(st.t * SR), dur = r.uniform(.6, 3.5), n = Math.round(dur * SR), x = F(n + cn), acc = F(n + cn);
     const k = r.poisson(r.uniform(25, 140) * dur);
     for (let q = 0; q < k; q++) place(x, r.int(0, n), click, Math.pow(r.uniform(.2, 1), 3) * (r.random() < .5 ? -1 : 1));
     place(acc, 0, click, r.random() < .5 ? -1 : 1);
@@ -381,7 +453,7 @@ function crackle(ctx, r, lvl) {
     const y = lp(bp(x, 900, 4200), 3000), ya = lp(bp(acc, 900, 4200), 3000), fr = r.uniform(.5, 2), fp = r.uniform(0, 6.3);
     for (let j = 0; j < y.length; j++) { const tt = Math.min(1, j / n); y[j] = y[j] * Math.pow(Math.sin(Math.PI * tt), 1.5) * (.6 + .4 * Math.sin(TAU * fr * tt * dur + fp)) + ya[j] * .8; }
     addMono(ctx, y, i, r.uniform(-.7, .7), .08 * lvl, 1); spells++;
-    t = snap(t + dur + r.exponential(lerp(16, 8, mac.wet(Math.min(N - 1, i)))));
+    st.t = snap(st.t + dur + r.exponential(lerp(16, 8, mac.wet(i))));
   }
   ctx.events.crackle = spells;
 }
@@ -391,42 +463,42 @@ function crackle(ctx, r, lvl) {
 // =====================================================================
 // AM noise: hiss with slow fading, mains hum on the root, whistles parked on notes of the scale,
 // the dial sweeping between stations (starting on a beat, landing on a note), and static crashes on beats.
-function amNoise(ctx, r, lvl) {
-  const { g, mac, N, t, nBars } = ctx, B = 256, nb = Math.ceil(N / B) + 1;
-  const wand = F(nb); { const a = 1 - Math.exp(-TAU * .05 * B / SR); let y = 0; for (let k = 0; k < nb; k++) { y += a * (r.normal() - y); wand[k] = Math.abs(y); } normalize(wand); }
-  const fadeP = g.barAt(4), fph = r.uniform(0, 1);
+function amNoise(ctx, lvl) {
+  const { g, mac, t, i0, n, pre, b0, b1 } = ctx, p0 = i0 - pre, m = pre + n, r = ctx.rng(201), fx = ctx.fixed(201);
+  const fadeP = g.barAt(4), fph = fx.uniform(0, 1), wav = [0, 1, 2].map(() => [fx.uniform(.008, .04), fx.uniform(0, TAU)]);
   for (let c = 0; c < 2; c++) {                                          // hiss, fading every 4 bars and wandering
-    const x = bpIn(r.noise(N), 300, 3500);
-    for (let i = 0; i < N; i += 64) {
-      const wl = (.6 + .8 * mac.wet(i)) * .024 * lvl;
-      for (let k = i; k < Math.min(N, i + 64); k++) { const q = .5 + .5 * Math.cos(TAU * (k / fadeP + fph)); x[k] *= (.3 + .7 * q * q) * (.5 + .5 * wand[(k / B) | 0]) * wl; }
+    const x = bpIn(r.noise(m), 300, 3500);
+    for (let j = 0; j < m; j += 64) {
+      const wl = (.6 + .8 * mac.wet(p0 + j)) * .024 * lvl;
+      for (let k = j; k < Math.min(m, j + 64); k++) { const i = p0 + k, tt = i / SR, q = .5 + .5 * Math.cos(TAU * (i / fadeP + fph)); let w = 0; for (const [f, p] of wav) w += Math.sin(TAU * f * tt + p); x[k] *= (.3 + .7 * q * q) * (.75 + w / 12) * wl; }
     }
-    addChannel(ctx, c, x, .15);
+    addWinCh(ctx, c, x, .15);
   }
-  { const hf = t.rootHz * 2, hum = F(N), P8 = g.barAt(8); let ph = 0;   // mains hum on the root, with its octave and fifth
-    for (let i = 0; i < N; i++) { ph += TAU * hf / SR; if (ph > TAU) ph -= TAU; hum[i] = Math.tanh(1.5 * (Math.sin(ph) + .5 * Math.sin(2 * ph) + .3 * Math.sin(3 * ph))) * (.7 + .3 * Math.cos(TAU * i / P8)); }
-    addMono(ctx, hum, 0, 0, .006 * lvl); }
-  for (let c = 0, nc = Math.max(1, Math.round(nBars / 12)); c < nc; c++) {   // carriers: whistles held on a note for bars at a time
-    const b0 = r.int(0, Math.max(1, nBars - 4)), lenB = r.int(4, 13), fb = r.int(2, 4), f = t.pick(r, 1000, 2600), wr = r.uniform(.1, .3), gn = r.uniform(.002, .005), p = r.uniform(-.5, .5);
-    const n = g.barAt(lenB), fn = g.barAt(fb), x = F(n); let ph = 0;
-    for (let j = 0; j < n; j++) { ph += TAU * f * (1 + .0017 * Math.sin(TAU * wr * j / SR)) / SR; x[j] = Math.sin(ph) * smoothstep(j / fn) * smoothstep((n - j) / fn); }
-    addMono(ctx, x, g.barAt(b0), p, gn * lvl, .3);
-  }
+  { const hf = t.rootHz * 2, hum = F(m), P8 = g.barAt(8);              // mains hum on the root, with its octave and fifth
+    for (let k = 0; k < m; k++) { const i = p0 + k, ph = TAU * hf * i / SR; hum[k] = Math.tanh(1.5 * (Math.sin(ph) + .5 * Math.sin(2 * ph) + .3 * Math.sin(3 * ph))) * (.7 + .3 * Math.cos(TAU * i / P8)); }
+    addWin(ctx, hum, 0, .006 * lvl); }
   let sweeps = 0, crashes = 0;
   const s16 = Math.round(g.beat / 4 * SR);
-  for (let b = 0; b < nBars; b++) {                                      // the dial: a whistle gliding onto a note, other stations flicking past in 16ths
-    if (r.random() >= .08 + .12 * mac.wet(g.barAt(b))) continue;
-    const at = g.beatAt(b * 4 + r.int(0, 4)), n = Math.round(r.choice([1, 2, 2, 3]) * g.beat * SR), fa = t.pick(r, 600, 3000), fz = t.pick(r, 600, 3000), x = F(n);
-    const atk = Math.round(.01 * SR), rel = Math.round(.015 * SR); let ph = 0;
-    for (let j = 0; j < n; j++) { ph += TAU * fa * Math.pow(fz / fa, Math.min(1, j / (n * .8))) / SR; x[j] = Math.sin(ph) * Math.min(1, j / atk, (n - 1 - j) / rel) * .02; }
-    for (let q = 0; q * s16 < n; q++) if (r.random() < .6) { const nz = bp(r.noise(s16), fz * .7, fz * 1.4); for (let k = 0; k < s16 && q * s16 + k < n; k++) x[q * s16 + k] += nz[k] * Math.exp(-k / (s16 * .35)) * .05; }
-    addMono(ctx, x, at, r.uniform(-.6, .6), lvl, .3); sweeps++;
-  }
-  for (let kb = 0; kb < nBars * 4; kb++) {                               // static crashes, on beats
-    const i = g.beatAt(kb); if (r.random() >= .03 + .05 * mac.wet(i)) continue;
-    const n = Math.round(r.uniform(.1, .35) * SR), x = r.noise(n), d = r.uniform(4, 10);
-    for (let j = 0; j < n; j++) x[j] *= Math.exp(-d * j / n) * (r.random() < .02 ? 3 : 1);
-    addMono(ctx, bp(x, 200, 4000), i, r.uniform(-.7, .7), r.uniform(.03, .08) * lvl, .3); crashes++;
+  for (let b = b0; b < b1; b++) {
+    if (r.random() < 1 / 12) {                                          // a carrier: a whistle held on a note for bars at a time
+      const lenB = r.int(4, 13), fb = r.int(2, 4), f = t.pick(r, 1000, 2600), wr = r.uniform(.1, .3), gn = r.uniform(.002, .005), p = r.uniform(-.5, .5);
+      const nn = g.barAt(b + lenB) - g.barAt(b), fn = g.barAt(fb), x = F(nn); let ph = 0;
+      for (let j = 0; j < nn; j++) { ph += TAU * f * (1 + .0017 * Math.sin(TAU * wr * j / SR)) / SR; x[j] = Math.sin(ph) * smoothstep(j / fn) * smoothstep((nn - j) / fn); }
+      addMono(ctx, x, g.barAt(b), p, gn * lvl, .3);
+    }
+    if (r.random() < .08 + .12 * mac.wet(g.barAt(b))) {                // the dial: a whistle gliding onto a note, other stations flicking past in 16ths
+      const at = g.beatAt(b * 4 + r.int(0, 4)), nn = Math.round(r.choice([1, 2, 2, 3]) * g.beat * SR), fa = t.pick(r, 600, 3000), fz = t.pick(r, 600, 3000), x = F(nn);
+      const atk = Math.round(.01 * SR), rel = Math.round(.015 * SR); let ph = 0;
+      for (let j = 0; j < nn; j++) { ph += TAU * fa * Math.pow(fz / fa, Math.min(1, j / (nn * .8))) / SR; x[j] = Math.sin(ph) * Math.min(1, j / atk, (nn - 1 - j) / rel) * .02; }
+      for (let q = 0; q * s16 < nn; q++) if (r.random() < .6) { const nz = bp(r.noise(s16), fz * .7, fz * 1.4); for (let k = 0; k < s16 && q * s16 + k < nn; k++) x[q * s16 + k] += nz[k] * Math.exp(-k / (s16 * .35)) * .05; }
+      addMono(ctx, x, at, r.uniform(-.6, .6), lvl, .3); sweeps++;
+    }
+    for (let kb = b * 4; kb < b * 4 + 4; kb++) {                        // static crashes, on beats
+      const i = g.beatAt(kb); if (r.random() >= .03 + .05 * mac.wet(i)) continue;
+      const nn = Math.round(r.uniform(.1, .35) * SR), x = r.noise(nn), d = r.uniform(4, 10);
+      for (let j = 0; j < nn; j++) x[j] *= Math.exp(-d * j / nn) * (r.random() < .02 ? 3 : 1);
+      addMono(ctx, bp(x, 200, 4000), i, r.uniform(-.7, .7), r.uniform(.03, .08) * lvl, .3); crashes++;
+    }
   }
   ctx.events.dialSweeps = sweeps; ctx.events.staticCrashes = crashes;
 }
@@ -642,59 +714,63 @@ function station(seed, DUR, bpm, t) {
   return mix;
 }
 
-// a station clip, made once and shared by the broadcast and stretched-station layers; upsampled to the main rate
-function clip(ctx, k) {
-  if (ctx.clipCache[k]) return ctx.clipCache[k];
-  if (ctx.say) ctx.say(`tuning in station ${k + 1}`);
-  const { g, t, o } = ctx, DUR = ctx.clipBars * g.bar + 1, bpm = g.bpm > 128 ? g.bpm / 2 : g.bpm;
-  const lo = atRate(22050, () => station(hash32(o.seed, 900 + k), DUR, bpm, t));
-  const n = Math.floor(lo.length * SR / 22050), up = resample(lo, 22050 / SR, n);
+// station clips: made on demand, about 16 bars each, upsampled to the main rate. A fresh set of three is used for
+// every 96 bars, so a long stream doesn't keep looping the same material; older sets are dropped.
+function clip(ctx, e, j) {
+  const S = ctx.stream, key = e * 3 + j;
+  if (S.clips.has(key)) return S.clips.get(key);
+  ctx.say(`tuning in station ${key + 1}`);
+  const { g, t, o } = ctx, DUR = clamp(Math.floor(40 / g.bar), 4, 16) * g.bar + 1, bpm = g.bpm > 128 ? g.bpm / 2 : g.bpm;
+  const lo = atRate(22050, () => station(hash32(o.seed, 900 + key), DUR, bpm, t));
+  const up = resample(lo, 22050 / SR, Math.floor(lo.length * SR / 22050));
   lpIn(lpIn(up, 9000), 9000);
-  return (ctx.clipCache[k] = up);
+  for (const k of [...S.clips.keys()]) if (k < (e - 1) * 3) S.clips.delete(k);
+  S.clips.set(key, up);
+  return up;
 }
 
 // shortwave broadcast: in some 8-bar phrases, a 1, 2 or 4 bar loop cut from a station clip on a bar line,
 // played at the same speed or slowed by whole octaves (so its beat still sits on the grid), through a slow sweeping filter
-function broadcast(ctx, r, lvl) {
-  const { g, mac, nBars } = ctx, xf = Math.round(Math.min(.4, g.beat / 2) * SR), cut = g.syncHz(1 / 53); let on = 0;
-  for (let b = 0; b < nBars; b += 8) {
-    const i0 = g.barAt(b); if (r.random() >= .3 + .45 * mac.wet(i0)) continue;
-    const bars = Math.min(8, nBars - b), n = g.barAt(b + bars + 1) - i0;
-    const c = clip(ctx, r.int(0, ctx.nClips)), loopBars = r.choice([1, 2, 2, 4]), ratio = Math.pow(2, r.choice([-24, -12, -12, 0]) / 12);
+function broadcast(ctx, lvl) {
+  const { g, mac } = ctx, r = ctx.rng(202), xf = Math.round(Math.min(.4, g.beat / 2) * SR), cut = g.syncHz(1 / 53); let on = 0;
+  for (let b = ctx.b0; b < ctx.b1; b++) {
+    if (b % 8) continue;
+    const at = g.barAt(b); if (r.random() >= .3 + .45 * mac.wet(at)) continue;
+    const n = g.barAt(b + 9) - at, c = clip(ctx, Math.floor(b / 96), r.int(0, 3)), loopBars = r.choice([1, 2, 2, 4]), ratio = Math.pow(2, r.choice([-24, -12, -12, 0]) / 12);
     const loopLen = Math.round(loopBars * g.bar * SR), need = Math.ceil(loopLen * ratio) + 2;
     const lastBar = Math.max(2, Math.floor((c.length - need) / (g.bar * SR)) - 1), s0 = Math.round(r.int(1, lastBar) * g.bar * SR);
     const seg = resample(sliceArr(c, s0, need), ratio, loopLen); if (r.random() < .2) seg.reverse();
     const x = F(n);
     for (let p = 0, q = 0; p < n; q++, p = Math.round(q * loopBars * g.bar * SR)) for (let k = 0; k < loopLen && p + k < n; k++) x[p + k] += seg[k] * Math.max(0, Math.min(1, k / xf, (loopLen - 1 - k) / xf));
-    sweep(x, 'lp', j => 700 + 1500 * (.5 + .5 * Math.sin(TAU * cut * (i0 + j) / SR)), Math.SQRT1_2, 256, x);
+    sweep(x, 'lp', j => 700 + 1500 * (.5 + .5 * Math.sin(TAU * cut * (at + j) / SR)), Math.SQRT1_2, 256, x);
     hpIn(x, 150);
     const fi = g.barAt(2); for (let j = 0; j < n; j++) x[j] *= smoothstep(j / fi) * smoothstep((n - j) / fi);
-    addMono(ctx, x, i0, r.uniform(-.4, .4), .5 * lvl, .35); on++;
+    addMono(ctx, x, at, r.uniform(-.4, .4), .5 * lvl, .35); on++;
   }
   ctx.events.broadcastPhrases = on;
 }
 
 // stretched station: a second or two of the station smeared over 8 or 16 bars, swelling in from a bar line and out again
-function stretch(ctx, r, lvl) {
-  const { g, mac, nBars } = ctx; let on = 0;
-  for (let b = 0; b < nBars;) {
-    const len = r.choice([8, 16, 16]), bars = Math.min(len, nBars - b), i0 = g.barAt(b);
-    if (r.random() < .4 + .3 * mac.wet(i0)) {
-      const c = clip(ctx, r.int(0, ctx.nClips)), gl = Math.round(r.uniform(1.2, 3.5) * SR), edge = Math.round(1.5 * SR), gs = r.int(edge, Math.max(edge + 1, c.length - gl - edge));
-      const grain = c.subarray(gs, gs + gl), n = g.barAt(b + bars + 2) - i0;
-      const ch = [0, 1].map(() => { const y = normalize(bpIn(paulstretch(grain, n, r), 200, 3500)); for (let j = 0; j < n; j++) y[j] *= Math.pow(Math.sin(Math.PI * Math.min(1, j / n)), .7); return y; });
-      addStereo(ctx, ch[0], ch[1], i0, .3 * lvl, .5); on++;
-    }
-    b += len;
+function stretch(ctx, lvl) {
+  const { g, mac } = ctx, r = ctx.rng(203), st = ctx.state(203); let on = 0;
+  if (st.busy === undefined) st.busy = 0;
+  for (let b = ctx.b0; b < ctx.b1; b++) {
+    if (b % 8 || b < st.busy) continue;
+    const len = r.choice([8, 16, 16]), at = g.barAt(b); st.busy = b + len;
+    if (r.random() >= .4 + .3 * mac.wet(at)) continue;
+    const c = clip(ctx, Math.floor(b / 96), r.int(0, 3)), gl = Math.round(r.uniform(1.2, 3.5) * SR), edge = Math.round(1.5 * SR), gs = r.int(edge, Math.max(edge + 1, c.length - gl - edge));
+    const grain = c.subarray(gs, gs + gl), n = g.barAt(b + len + 2) - at;
+    const ch = [0, 1].map(() => { const y = normalize(bpIn(paulstretch(grain, n, r), 200, 3500)); for (let j = 0; j < n; j++) y[j] *= Math.pow(Math.sin(Math.PI * Math.min(1, j / n)), .7); return y; });
+    addStereo(ctx, ch[0], ch[1], at, .3 * lvl, .5); on++;
   }
   ctx.events.stretchedPhrases = on;
 }
 
 // space weather: whistlers falling onto a note, trills between two notes in 16ths or 32nds, heterodynes gliding
 // note to note, crashes on beats, and flares that pulse in 8ths or quarters
-function weather(ctx, r, lvl) {
-  const { g, mac, t, nBars } = ctx, count = {};
-  for (let b = 0; b < nBars; b++) {
+function weather(ctx, lvl) {
+  const { g, mac, t } = ctx, r = ctx.rng(204), count = {};
+  for (let b = ctx.b0; b < ctx.b1; b++) {
     const i0 = g.barAt(b); if (r.random() >= .2 + .35 * mac.wet(i0)) continue;
     const kind = r.choice(['whistler', 'whistler', 'trill', 'het', 'crash', 'flare']); let at = g.beatAt(b * 4 + r.int(0, 4)), x;
     if (kind === 'whistler') { const n = Math.round(g.beat * r.choice([2, 3, 4, 6]) * SR), fa = r.uniform(3000, 6000), fb = t.pick(r, 300, 900), e = envInOut(r, n); x = F(n); let p = 0; for (let k = 0; k < n; k++) { p += TAU * fa * Math.pow(fb / fa, Math.min(1, k / (.85 * n))) / SR; x[k] = Math.sin(p) * e[k] * .05; } }
@@ -711,50 +787,50 @@ function weather(ctx, r, lvl) {
 //  SPACE LAYERS (from orbital hotel)
 // =====================================================================
 // shimmer pad: detuned saws through a sweeping filter plus a high sine shimmer, one swell per chord section,
-// breathing on the half bar
-function shimmer(ctx, r, lvl) {
-  const { g, N, t, sections } = ctx, x = F(N);
-  for (const s of sections) {
-    const i0 = Math.max(0, g.barAt(s.b0 - 1)), i1 = Math.min(N, g.barAt(s.b1 + 1)), n = i1 - i0, dur = n / SR;
-    const freqs = s.chord.map(semi => t.hz(semi, 4)), oscs = [];
+// breathing on the half bar. Phases come from time since the section began, so any chunk can render any part of it.
+function shimmer(ctx, lvl) {
+  const { g, t, o, i0, i1, n, pre } = ctx, p0 = i0 - pre, m = pre + n, x = F(m), c6 = 6 / 1200 * Math.LN2, w7 = TAU * .07;
+  for (const s of ctx.tl.sectionsIn(Math.max(0, ctx.b0 - 2), ctx.b1 + 2)) {
+    const s0 = Math.max(0, g.barAt(s.b0 - 1)), s1 = g.barAt(s.b1 + 1), dur = (s1 - s0) / SR, ja = Math.max(p0, s0) - p0, jb = Math.min(i1, s1) - p0;
+    if (jb <= ja) continue;
+    const r = RNG(hash32(hash32(o.seed, 205), s.idx + 1)), freqs = s.chord.map(semi => t.hz(semi, 4)), oscs = [];
     for (const f of freqs) for (let v = 0; v < 3; v++) oscs.push({ f: f * Math.pow(2, r.normal(0, 6) / 1200), p: r.uniform(0, TAU) });
-    const sh = freqs.slice(2).map(f => ({ f: f * 2, p: 0, lf: g.syncHz(r.uniform(.03, .12)), lp: r.uniform(0, TAU) }));
-    const atk = Math.min(dur / 3, 2 * g.bar), P = g.syncHz(r.uniform(.02, .06)), raw = F(n), hi = F(n);
-    for (let j = 0; j < n; j++) {
-      const tt = j / SR, bend = Math.pow(2, 6 / 1200 * Math.sin(TAU * .07 * tt)); let a = 0, b = 0;
-      for (const q of oscs) { q.p += TAU * q.f * bend / SR; if (q.p > TAU) q.p -= TAU; a += saw(q.p); }
-      for (const q of sh) { q.p += TAU * q.f / SR; if (q.p > TAU) q.p -= TAU; b += Math.sin(q.p) * (.5 + .5 * Math.sin(TAU * q.lf * tt + q.lp)); }
+    const sh = freqs.slice(2).map(f => ({ f: f * 2, lf: g.syncHz(r.uniform(.03, .12)), lp: r.uniform(0, TAU) }));
+    const atk = Math.min(dur / 3, 2 * g.bar), P = g.syncHz(r.uniform(.02, .06)), raw = F(jb - ja), hi = F(jb - ja);
+    for (let j = ja; j < jb; j++) {
+      const tt = (p0 + j - s0) / SR, warp = tt + c6 * (1 - Math.cos(w7 * tt)) / w7; let a = 0, b = 0;   // warp: a slow 6-cent bend
+      for (const q of oscs) a += saw(q.p + TAU * q.f * warp);
+      for (const q of sh) b += Math.sin(TAU * q.f * tt) * (.5 + .5 * Math.sin(TAU * q.lf * tt + q.lp));
       const env = Math.min(1, tt / atk) * Math.min(1, (dur - tt) / atk);
-      raw[j] = Math.tanh(a / oscs.length * 2.2) * env; hi[j] = b / Math.max(1, sh.length) * .35 * env;
+      raw[j - ja] = Math.tanh(a / oscs.length * 2.2) * env; hi[j - ja] = b / Math.max(1, sh.length) * .35 * env;
     }
-    sweep(raw, 'lp', j => 500 + 1800 * (.5 + .5 * Math.sin(TAU * P * (i0 + j) / SR - 1.6)), Math.SQRT1_2, 256, raw);
-    for (let j = 0; j < n; j++) x[i0 + j] += raw[j] + hi[j];
+    sweep(raw, 'lp', k => 500 + 1800 * (.5 + .5 * Math.sin(TAU * P * (p0 + ja + k) / SR - 1.6)), Math.SQRT1_2, 256, raw, p0 + ja);
+    for (let k = 0; k < raw.length; k++) x[ja + k] += raw[k] + hi[k];
   }
   hpIn(x, 90);
   const hb = 2 * g.beat * SR;
-  for (let i = 0; i < N; i++) { const ph = (i / hb) % 1; x[i] *= .7 + .3 * Math.pow(.5 + .5 * Math.cos(TAU * ph), 2); }
-  const d = Math.round(.013 * SR), R = F(N); for (let i = d; i < N; i++) R[i] = x[i - d];   // the right side a few ms late, for width
-  addStereo(ctx, x, R, 0, .2 * lvl, .8);
+  for (let j = 0; j < m; j++) { const ph = ((p0 + j) / hb) % 1; x[j] *= .7 + .3 * Math.pow(.5 + .5 * Math.cos(TAU * ph), 2); }
+  const d = Math.round(.013 * SR), R = F(m); for (let j = d; j < m; j++) R[j] = x[j - d];   // the right side a few ms late, for width
+  addWinStereo(ctx, x, R, .2 * lvl, .8);
 }
 
 // sequencer: in some 8-bar phrases, a 16th-note arpeggio through the current chord, swelling in and out,
 // echoing a dotted 8th on the left and a quarter on the right
-function sequencer(ctx, r, lvl) {
-  const { g, mac, N, nBars, t } = ctx, d = Math.round(.22 * SR), x = F(N); let on = 0;
+function sequencer(ctx, lvl) {
+  const { g, mac, t } = ctx, r = ctx.rng(206), d = Math.round(.22 * SR); let on = 0;
   const blip = (f, wave) => { const o = F(d); for (let j = 0; j < d; j++) { const ph = TAU * f * j / SR; o[j] = (wave === 'sq' ? Math.tanh(Math.sin(ph) * 3) * .5 : Math.sin(ph) + .25 * Math.sin(3 * ph)) * Math.exp(-j / SR * 9) * Math.min(1, j / 40); } return o; };
-  for (let b = 0; b < nBars; b += 8) {
-    if (r.random() >= .3 + .35 * mac.pulse(g.barAt(b))) continue;
-    const bars = Math.min(8, nBars - b), shape = r.choice(['up', 'updown', 'rand']), wave = r.random() < .5 ? 'sq' : 'sin', steps = bars * 16;
+  for (let b = ctx.b0; b < ctx.b1; b++) {
+    if (b % 8 || r.random() >= .3 + .35 * mac.pulse(g.barAt(b))) continue;
+    const at = g.barAt(b), x = F(g.barAt(b + 11) - at), shape = r.choice(['up', 'updown', 'rand']), wave = r.random() < .5 ? 'sq' : 'sin', steps = 128;
     for (let s = 0; s < steps; s++) {
       if (r.random() < .12) continue;
-      const pool = ctx.chordAt(b + Math.floor(s / 16)).slice(0, 4).flatMap(semi => [t.hz(semi, 4), t.hz(semi, 8)]).sort((p, q) => p - q);
+      const pool = ctx.tl.chordAt(b + Math.floor(s / 16)).chord.slice(0, 4).flatMap(semi => [t.hz(semi, 4), t.hz(semi, 8)]).sort((p, q) => p - q);
       let k = s % pool.length; if (shape === 'updown') { const m = 2 * pool.length - 2; k = s % m; if (k >= pool.length) k = m - k; } if (shape === 'rand') k = r.int(0, pool.length);
-      place(x, Math.round((b * 16 + s) * g.beat / 4 * SR), blip(pool[k], wave), .25 * Math.pow(Math.sin(Math.PI * s / steps), .7));
+      place(x, Math.round((b * 16 + s) * g.beat / 4 * SR) - at, blip(pool[k], wave), .25 * Math.pow(Math.sin(Math.PI * s / steps), .7));
     }
-    on++;
+    lpIn(x, 3000);
+    addStereo(ctx, fbDelay(x, Math.round(.75 * g.beat * SR), .5, .4), fbDelay(x, Math.round(g.beat * SR), .45, .4), at, .45 * lvl, .6); on++;
   }
-  lpIn(x, 3000);
-  addStereo(ctx, fbDelay(x, Math.round(.75 * g.beat * SR), .5, .4), fbDelay(x, Math.round(g.beat * SR), .45, .4), 0, .45 * lvl, .6);
   ctx.events.sequencerPhrases = on;
 }
 
@@ -762,20 +838,20 @@ function sequencer(ctx, r, lvl) {
 // modem and data-tape chirps. Every tone is a note of the key, every event starts on a beat, and the voices speak in 16ths.
 function pa(x) { bpIn(x, 450, 3200); const D = Math.round(.007 * SR); for (let i = x.length - 1; i >= D; i--) x[i] += .5 * x[i - D]; for (let i = 0; i < x.length; i++) x[i] = Math.tanh(x[i] * 2.2); return x; }
 function tone(f, dur, amp = 1, square = false) { const n = Math.round(dur * SR), o = F(n), a = Math.round(.005 * SR); for (let j = 0; j < n; j++) { const s = Math.sin(TAU * f * j / SR); o[j] = (square ? Math.sign(s) : s) * amp * Math.min(1, j / a, (n - 1 - j) / a); } return o; }
-function transmissions(ctx, r, lvl) {
-  const { g, mac, nBars, t } = ctx, count = {}, s16 = g.beat / 4, B = k => Math.round(k * g.beat * SR);
+function transmissions(ctx, lvl) {
+  const { g, mac, t } = ctx, r = ctx.rng(207), count = {}, s16 = g.beat / 4, B = k => Math.round(k * g.beat * SR);
   const VOW = [[730, 1090, 2440], [270, 2290, 3010], [300, 870, 2240], [530, 1840, 2480], [570, 840, 2410]];
   const voice = (n, f0) => {
     const glot = F(n), out = F(n); let p = 0;
     for (let j = 0; j < n; j++) { p += TAU * f0 * (1 + .03 * Math.sin(TAU * 2.3 * j / SR)) / SR; glot[j] = saw(p) + r.normal(0, .08); }
     for (let b = 0; b < n;) {
       const seg = Math.round(s16 * r.choice([1, 1, 2]) * SR);
-      if (r.random() >= .2) { const Fm = r.choice(VOW), gl = glot.subarray(b, Math.min(n, b + seg)), L = gl.length, w = F(L); for (let j = 0; j < L; j++) w[j] = Math.min(1, j / (.005 * SR)) * Math.pow(1 - j / L, 1.5); Fm.forEach((f, k) => { const y = bp(gl, f * .9, f * 1.1); for (let j = 0; j < gl.length; j++) out[b + j] += y[j] / (k + 1) * w[j]; }); }
+      if (r.random() >= .2) { const Fm = r.choice(VOW), gl = glot.subarray(b, Math.min(n, b + seg)), L = gl.length, w = F(L); for (let j = 0; j < L; j++) w[j] = Math.min(1, j / (.005 * SR)) * Math.pow(1 - j / L, 1.5); Fm.forEach((f, k) => { const y = bp(gl, f * .9, f * 1.1); for (let j = 0; j < L; j++) out[b + j] += y[j] / (k + 1) * w[j]; }); }
       b += seg;
     }
     return pa(normalize(out));
   };
-  for (let b = 0; b < nBars - 3; b++) {
+  for (let b = ctx.b0; b < ctx.b1; b++) {
     if (r.random() >= .06 + .08 * mac.wet(g.barAt(b))) continue;
     const kind = r.choice(['call', 'call', 'quindar', 'modem', 'datatape']), x = F(g.barAt(4) + SR), beat0 = r.int(0, 4);
     if (kind === 'call') {
@@ -809,85 +885,63 @@ function transmissions(ctx, r, lvl) {
   ctx.events.transmissions = count;
 }
 
-// tape, applied to the finished mix: wow and flutter, gentle saturation, hiss, dropouts that start on a 16th
-// and last 1 to 4 sixteenths, and the odd stutter that repeats a 16th on the last beat of a bar
-function tape(ctx, r, a, L, R) {
-  const { g, N } = ctx, aw = Math.min(1, a), s16 = Math.round(g.beat / 4 * SR);
-  for (let i = N - 1; i >= 0; i--) {                      // wow and flutter: read a little behind, the delay wobbling
-    const tt = i / SR, d = (.008 + aw * (.0045 * Math.sin(TAU * .31 * tt) + .0003 * Math.sin(TAU * 5.1 * tt + 1) + .002 * Math.sin(TAU * .07 * tt + 2))) * SR;
-    const idx = Math.max(0, i - d), j = Math.floor(idx), f = idx - j;
-    L[i] = L[j] * (1 - f) + L[j + 1] * f; R[i] = R[j] * (1 - f) + R[j + 1] * f;
+// tape, applied to each finished chunk: wow and flutter (reading a little behind, with the last moments of the previous
+// chunk kept so the wow runs on), gentle saturation, hiss, dropouts that start on a 16th and last 1 to 4 sixteenths,
+// and the odd stutter that repeats a 16th on the last beat of a bar
+function tape(ctx, a, L, R) {
+  const { g, n, i0 } = ctx, st = ctx.state(208), H = 2048;
+  if (!st.h) st.h = [F(H), F(H)];
+  if (!(a > 0)) { st.h = [L.slice(n - H), R.slice(n - H)]; return; }
+  const r = ctx.rng(208), aw = Math.min(1, a), s16 = Math.round(g.beat / 4 * SR);
+  for (let c = 0; c < 2; c++) {
+    const x = c ? R : L, full = F(H + n); full.set(st.h[c]); full.set(x, H); st.h[c] = full.slice(n);
+    for (let i = 0; i < n; i++) {
+      const tt = (i0 + i) / SR, d = (.008 + aw * (.0045 * Math.sin(TAU * .31 * tt) + .0003 * Math.sin(TAU * 5.1 * tt + 1) + .002 * Math.sin(TAU * .07 * tt + 2))) * SR;
+      const idx = H + i - d, j = Math.floor(idx), f = idx - j; x[i] = full[j] * (1 - f) + full[j + 1] * f;
+    }
   }
   const k = 1 + .3 * a, tk = Math.tanh(k);
-  for (const x of [L, R]) {
-    for (let i = 0; i < N; i++) x[i] = Math.tanh(x[i] * k) / tk;
-    const h = bpIn(r.noise(N, .014 * a), 1500, 6500); for (let i = 0; i < N; i++) x[i] += h[i];
-  }
+  for (const x of [L, R]) { for (let i = 0; i < n; i++) x[i] = Math.tanh(x[i] * k) / tk; const h = bpIn(r.noise(n, .014 * a), 1500, 6500); for (let i = 0; i < n; i++) x[i] += h[i]; }
   let drops = 0, stutters = 0;
-  for (let q = 0; q < ctx.nBars * 16; q++) {
+  for (let q = ctx.b0 * 16; q < ctx.b1 * 16; q++) {
     if (r.random() >= .012 * a) continue;
-    const s0 = Math.round(q * g.beat / 4 * SR), n = s16 * r.int(1, 5), dep = r.uniform(.3, .85), pre = 2048;
-    if (s0 + n >= N) continue;
-    for (const x of [L, R]) {
-      const lo = lp(x.subarray(Math.max(0, s0 - pre), s0 + n), 1200), off = s0 - Math.max(0, s0 - pre);
-      for (let j = 0; j < n; j++) { const w = 1 - dep * (.5 - .5 * Math.cos(TAU * j / n)); x[s0 + j] = x[s0 + j] * w + lo[off + j] * (1 - w); }
-    }
+    const s0 = Math.round(q * g.beat / 4 * SR) - i0, len = s16 * r.int(1, 5), dep = r.uniform(.3, .85), pre = 2048;
+    if (s0 + len > n) continue;
+    for (const x of [L, R]) { const lo = lp(x.subarray(Math.max(0, s0 - pre), s0 + len), 1200), off = s0 - Math.max(0, s0 - pre); for (let j = 0; j < len; j++) { const w = 1 - dep * (.5 - .5 * Math.cos(TAU * j / len)); x[s0 + j] = x[s0 + j] * w + lo[off + j] * (1 - w); } }
     drops++;
   }
-  for (let b = 1; b < ctx.nBars - 1; b++) {
+  for (let b = ctx.b0; b < ctx.b1; b++) {
     if (r.random() >= .04 * a) continue;
-    const s0 = g.beatAt(b * 4 + 3), reps = r.int(2, 4), xf = Math.round(.002 * SR);
-    for (const x of [L, R]) { const src = x.slice(s0, s0 + s16); for (let j = s16; j < s16 * reps && s0 + j < N; j++) { const k2 = j % s16, e = Math.min(1, k2 / xf, (s16 - 1 - k2) / xf); x[s0 + j] = src[k2] * e; } }
+    const s0 = g.beatAt(b * 4 + 3) - i0, reps = r.int(2, 4), xf = Math.round(.002 * SR);
+    for (const x of [L, R]) { const src = x.slice(s0, s0 + s16); for (let j = s16; j < s16 * reps && s0 + j < n; j++) { const k2 = j % s16, e = Math.min(1, k2 / xf, (s16 - 1 - k2) / xf); x[s0 + j] = src[k2] * e; } }
     stutters++;
   }
   ctx.events.tapeDropouts = drops; ctx.events.tapeStutters = stutters;
 }
 
-// =====================================================================
-//  MIX AND MASTER
-// =====================================================================
-// gentle compressor (follow the level, pull the loud parts down), soft clip, fade in and out, normalise
-function master(ctx, L, R) {
-  const { N, o } = ctx, a = .0005, samp = []; let lv = 0;
-  for (let i = 0; i < N; i++) { lv = a * Math.max(Math.abs(L[i]), Math.abs(R[i])) + (1 - a) * lv; if ((i & 31) === 0) samp.push(lv); }
-  samp.sort((p, q) => p - q);
-  const thr = samp[Math.floor(.7 * (samp.length - 1))] || 1e-9, T = N / SR, fi = Math.min(6, T / 4), fo = Math.min(10, T / 3);
-  lv = 0; let peak = 1e-9;
-  for (let i = 0; i < N; i++) {
-    lv = a * Math.max(Math.abs(L[i]), Math.abs(R[i])) + (1 - a) * lv;
-    const gn = Math.min(1, Math.pow(thr / (lv + 1e-9), .4)) * 1.2, tt = i / SR, fade = Math.min(1, tt / fi) * Math.min(1, (T - tt) / fo);
-    L[i] = Math.tanh(L[i] * gn) * fade; R[i] = Math.tanh(R[i] * gn) * fade;
-    peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
-  }
-  const s = Math.pow(10, o.masterDb / 20) / peak;
-  for (let i = 0; i < N; i++) { L[i] *= s; R[i] *= s; }
-}
-
 const LAYER_FN = { heart, drone, pad, bed, crackle, am: amNoise, broadcast, stretch, weather, shimmer, sequencer, transmissions };
 
-// render(options, onProgress) -> { sr, L, R, info }. onProgress(message, fraction).
+// =====================================================================
+//  RENDER: a fixed-length piece is the first N bars of the stream, faded out and normalised
+// =====================================================================
+function mergeEvents(into, ev) { for (const [k, v] of Object.entries(ev)) { if (typeof v === 'object') { into[k] = into[k] || {}; for (const [a, b] of Object.entries(v)) into[k][a] = (into[k][a] || 0) + b; } else into[k] = (into[k] || 0) + v; } }
 function render(opts, onProgress = () => {}) {
-  const ctx = plan(opts), { o } = ctx, t0 = Date.now();
-  const active = LAYERS.filter(l => o.layers[l.id] > 0 && l.id !== 'tape'), steps = active.length + 3; let done = 0;
-  const say = m => onProgress(m, done / steps); ctx.say = say;
-  for (const l of active) { say(l.name); LAYER_FN[l.id](ctx, RNG(hash32(o.seed, l.salt)), o.layers[l.id]); done++; }
-  say('reverb');
-  const [L, R] = ctx.dry, inPeak = Math.max(maxAbs(ctx.send[0]), maxAbs(ctx.send[1]));
-  if (o.reverb > 0 && inPeak > 0) {
-    const wl = freeverb(ctx.send[0], .88, .45, 0), wr = freeverb(ctx.send[1], .88, .45, 23), g = inPeak / (Math.max(maxAbs(wl), maxAbs(wr)) + 1e-9) * o.reverb;
-    for (let i = 0; i < ctx.N; i++) { L[i] += wl[i] * g; R[i] += wr[i] * g; }
+  const s = new Stream(opts), { g, o } = s, t0 = Date.now();
+  const nBars = Math.max(CHUNK, CHUNK * Math.round(o.minutes * 60 / g.bar / CHUNK)), chunks = nBars / CHUNK, N = g.barAt(nBars);
+  const L = F(N), R = F(N), events = {}; let at = 0;
+  for (let c = 0; c < chunks; c++) { const ch = s.next(m => onProgress(m, c / chunks)); L.set(ch.L, at); R.set(ch.R, at); at += ch.L.length; mergeEvents(events, ch.events); }
+  if (!o._raw) {
+    const T = N / SR, fo = Math.min(10, T / 3); let peak = 1e-9;
+    for (let i = 0; i < N; i++) { const f = Math.min(1, (T - i / SR) / fo); L[i] *= f; R[i] *= f; peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i])); }
+    const k = Math.pow(10, o.masterDb / 20) / peak; for (let i = 0; i < N; i++) { L[i] *= k; R[i] *= k; }
   }
-  ctx.send = null; done++;
-  if (o.layers.tape > 0) { say('tape'); tape(ctx, RNG(hash32(o.seed, 208)), o.layers.tape, L, R); }
-  done++;
-  if (!o._raw) { say('mastering'); master(ctx, L, R); }
-  done++; onProgress('done', 1);
+  onProgress('done', 1);
+  const active = LAYERS.filter(l => o.layers[l.id] > 0).map(l => l.id);
   return {
     sr: SR, L, R,
     info: {
-      version: VERSION, seed: o.seed, bpm: o.bpm, key: ctx.t.name, bars: ctx.nBars, seconds: ctx.N / SR,
-      chords: ctx.sections.map(s => ({ bar: s.b0, bars: s.b1 - s.b0, chord: s.ci })), layers: active.map(l => l.id).concat(o.layers.tape > 0 ? ['tape'] : []),
-      events: ctx.events, renderMs: Date.now() - t0,
+      version: VERSION, seed: o.seed, bpm: o.bpm, key: s.t.name, bars: nBars, seconds: N / SR,
+      chords: s.tl.sectionsIn(0, nBars).map(x => ({ bar: x.b0, bars: Math.min(x.b1, nBars) - x.b0, chord: CHORD_NAMES[s.t.scale][x.ci] })), layers: active, events, renderMs: Date.now() - t0,
     },
   };
 }
@@ -902,20 +956,29 @@ function toWav(out, seed = 0) {
   return buf;
 }
 
-const API = { VERSION, LAYERS, DEFAULTS, NOTE_NAMES, render, toWav, normalizeOptions };
+const API = { VERSION, LAYERS, DEFAULTS, NOTE_NAMES, CHUNK, Stream, render, toWav, normalizeOptions };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 else root.SmoothJazz = API;
 
-// ---------- worker: { cmd: 'render', options } -> { type: 'progress', message, fraction } ... { type: 'done', wav, info } ----------
+// ---------- worker ----------
+//   { cmd: 'render', options }       -> { type: 'progress', message, fraction } ... { type: 'done', wav, info }
+//   { cmd: 'stream-start', options } -> { type: 'stream-info', info }
+//   { cmd: 'stream-next' }           -> { type: 'chunk', L, R, bar0, bars, chord, layers, events }
+//   { cmd: 'stream-set', options }   (live changes; apply from the next chunk)
 if (typeof WorkerGlobalScope !== 'undefined' && root instanceof WorkerGlobalScope) {
+  let stream = null;
   root.onmessage = e => {
     const { cmd, options } = e.data || {};
-    if (cmd !== 'render') return;
     try {
-      const out = render(options, (message, fraction) => root.postMessage({ type: 'progress', message, fraction }));
-      root.postMessage({ type: 'progress', message: 'writing WAV', fraction: 1 });
-      const wav = toWav(out, out.info.seed);
-      root.postMessage({ type: 'done', wav, info: out.info }, [wav]);
+      if (cmd === 'render') {
+        const out = render(options, (message, fraction) => root.postMessage({ type: 'progress', message, fraction }));
+        root.postMessage({ type: 'progress', message: 'writing WAV', fraction: 1 });
+        const wav = toWav(out, out.info.seed);
+        root.postMessage({ type: 'done', wav, info: out.info }, [wav]);
+      }
+      if (cmd === 'stream-start') { stream = new Stream(options); root.postMessage({ type: 'stream-info', info: stream.info }); }
+      if (cmd === 'stream-set' && stream) stream.set(options);
+      if (cmd === 'stream-next' && stream) { const c = stream.next(); root.postMessage({ type: 'chunk', ...c }, [c.L.buffer, c.R.buffer]); }
     } catch (err) { root.postMessage({ type: 'error', message: String((err && err.stack) || err) }); }
   };
 }

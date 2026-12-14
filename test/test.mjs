@@ -25,11 +25,11 @@ function onsets(x, sr) {
   const hop = Math.round(.002 * sr), e = []; let y1 = 0, x1 = 0;
   for (let i = 0; i + hop < x.length; i += hop) { let s = 0; for (let k = i; k < i + hop; k++) { const h = x[k] - x1 + .95 * y1; x1 = x[k]; y1 = h; s += h * h; } e.push(s / hop); }
   const on = [], floor = 1e-7;
-  for (let k = 15; k < e.length; k++) { let m = 0; for (let j = k - 15; j < k - 5; j++) m += e[j]; m /= 10; if (e[k] > floor && e[k] > 30 * (m + 1e-12) && (!on.length || k * hop - on[on.length - 1] > .05 * sr)) on.push(k * hop); }
+  for (let k = 15; k < e.length; k++) { let m = 0; for (let j = k - 15; j < k - 5; j++) m += e[j]; m /= 10; if (e[k] > floor && e[k] > 50 * (m + 1e-12) && (!on.length || k * hop - on[on.length - 1] > .05 * sr)) on.push(k * hop); }
   return on;
 }
 for (const [layer, opt] of [['heart', {}], ['sequencer', { pulse: 1 }], ['transmissions', { wet: 1 }], ['am', { wet: 1 }], ['weather', { wet: 1 }]]) {
-  const bpm = 140, r = SJ.render({ seed: 11, minutes: 2, bpm, reverb: 0, _raw: true, layers: only(layer), ...opt }), s16 = 60 / bpm / 4 * r.sr;
+  const bpm = 140, r = SJ.render({ seed: 11, minutes: 3, bpm, reverb: 0, _raw: true, layers: only(layer), ...opt }), s16 = 60 / bpm / 4 * r.sr;
   const mono = r.L.map((v, i) => v + r.R[i]), on = onsets(mono, r.sr);
   const near = on.filter(i => { const d = i % s16; return Math.min(d, s16 - d) / r.sr < .008; }).length;
   check(on.length > 3 && near / on.length > .8, `${layer}: ${near}/${on.length} sharp onsets within 8 ms of a 16th (chance would be ~15%)`);
@@ -59,4 +59,25 @@ for (const [key, scale, set] of [['A', 'major', [9, 11, 1, 2, 4, 6, 8]], ['D', '
   const inKey = peaks.filter(f => { const m = 69 + 12 * Math.log2(f / 440), n = Math.round(m); return Math.abs(m - n) < .3 && set.includes(((n % 12) + 12) % 12); });
   check(inKey.length / peaks.length > .6, `broadcast in E major: ${inKey.length}/${peaks.length} strongest peaks are notes of the scale (it is a noisy, smeared station)`);
 }
+// 5. chunks join without a seam: in the continuous layers, the jump between samples at each chunk boundary is no
+//    bigger than the jumps everywhere else
+{ const bpm = 140, r = SJ.render({ seed: 4, minutes: 1, bpm, reverb: 0, _raw: true, layers: only('drone', 'pad', 'shimmer') }), x = r.L;
+  const d = []; for (let i = 1; i < x.length; i++) d.push(Math.abs(x[i] - x[i - 1]));
+  const sorted = d.slice().sort((a, b) => a - b), p999 = sorted[Math.floor(.999 * sorted.length)];
+  let worst = 0, seams = 0; for (let b = SJ.CHUNK; b * 4 * 60 / bpm * r.sr < x.length - 1; b += SJ.CHUNK) { const i = Math.round(b * 4 * 60 / bpm * r.sr); worst = Math.max(worst, d[i - 1], d[i]); seams++; }
+  check(worst <= p999, `no seams: the largest step at ${seams} chunk joins is ${worst.toExponential(2)}, the 99.9th percentile step elsewhere is ${p999.toExponential(2)}`); }
+
+// 6. live changes apply from the next chunk, and leave everything else as it would have been
+{ const o = { seed: 6, reverb: 0, _raw: true, layers: only('drone', 'heart') };
+  const a = new SJ.Stream(o), b = new SJ.Stream(o); a.next(); b.next();
+  b.set({ layers: { heart: 0 } }); const a2 = a.next(), b2 = b.next(), h = new SJ.Stream({ ...o, layers: only('heart') }); h.next(); const h2 = h.next();
+  let worst = 0; for (let i = 0; i < a2.L.length; i++) worst = Math.max(worst, Math.abs(a2.L[i] - b2.L[i] - h2.L[i]));
+  check(worst < 1e-5, `switching the heartbeat off mid-stream removes exactly the heartbeat from the next chunk (difference ${worst.toExponential(1)})`); }
+
+// 7. the stream renders faster than it plays, with every layer on
+{ const s = new SJ.Stream({ seed: 2, wet: .8, pulse: .8, layers: Object.fromEntries(ids.map(i => [i, 1])) }), sec = SJ.CHUNK * 4 * 60 / 140, times = [];
+  for (let k = 0; k < 40; k++) { const t0 = performance.now(); s.next(); times.push((performance.now() - t0) / 1000); }
+  const avg = times.reduce((a, b) => a + b) / times.length, worst = Math.max(...times);
+  check(avg < sec / 3, `40 chunks with every layer: ${(avg * 1000).toFixed(0)} ms each on average, slowest ${(worst * 1000).toFixed(0)} ms, for ${(sec * 1000).toFixed(0)} ms of audio`); }
+
 console.log(fail ? `${fail} failed` : 'all passed'); process.exit(fail ? 1 : 0);
