@@ -56,7 +56,7 @@ one on or off leaves the rest of the piece unchanged.
 | space weather | whistlers falling onto a note, trills in 16ths or 32nds, heterodynes, crashes on beats, flares pulsing in 8ths |
 | shimmer pad | orbital hotel's detuned space pad, breathing on the half bar |
 | sequencer | a 16th-note arpeggio through the current chord, echoing a dotted 8th left and a quarter right |
-| transmissions | chime and PA voice, quindar beeps, modem and data-tape chirps. Every tone is a note of the key, and voices speak in 16ths. |
+| transmissions | faint PA chimes, different every time (1 to 4 notes, five tones, sometimes muffled or reversed), sometimes followed by a PA voice; quindar beeps, modem and data-tape chirps. Every tone is a note of the key, and voices speak in 16ths. |
 | tape | wow, saturation, hiss, dropouts and stutters on the 16th grid |
 
 The station is made a clip at a time (about 16 bars), so the broadcast and stretched-station layers add the

@@ -336,7 +336,7 @@ const LAYERS = [
   { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, heterodynes, crashes and flares' },
   { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'slow detuned space pad with a high shimmer, breathing on the half bar' },
   { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: 'a 16th-note arpeggio from the chord, echoing' },
-  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'chimes and PA voices, beeps, modem and data-tape chirps' },
+  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'faint PA chimes (never the same twice), voices, beeps, modem and data-tape chirps' },
   { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, saturation, hiss, dropouts and stutters on the grid' },
 ];
 const DEFAULTS = {
@@ -964,6 +964,32 @@ function sequencer(ctx, lvl) {
 // modem and data-tape chirps. Every tone is a note of the key, every event starts on a beat, and the voices speak in 16ths.
 function pa(x) { bpIn(x, 450, 3200); const D = Math.round(.007 * SR); for (let i = x.length - 1; i >= D; i--) x[i] += .5 * x[i - D]; for (let i = 0; i < x.length; i++) x[i] = Math.tanh(x[i] * 2.2); return x; }
 function tone(f, dur, amp = 1, square = false) { const n = Math.round(dur * SR), o = F(n), a = Math.round(.005 * SR); for (let j = 0; j < n; j++) { const s = Math.sin(TAU * f * j / SR); o[j] = (square ? Math.sign(s) : s) * amp * Math.min(1, j / a, (n - 1 - j) / a); } return o; }
+// a PA chime, different every time: 1 to 4 notes walking the pentatonic scale, on 16ths, 8ths, dotted 8ths or quarters,
+// in one of five tones (soft sine, tuned bell, glass, a small FM tine, a muted pluck), sometimes muffled with distance,
+// sometimes played backwards so it swells up into the beat. Quiet: it is a distant signal, not a doorbell.
+function chime(r, t, g) {
+  const notes = r.choice([1, 2, 2, 3, 3, 4]), step = g.beat * r.choice([.25, .5, .5, .75, 1]), tone = r.choice(['sine', 'bell', 'glass', 'fm', 'muted']);
+  const dec = tone === 'muted' ? r.uniform(6, 12) : r.uniform(.8, 3), len = Math.round(((notes - 1) * step + Math.min(4, 5 / dec)) * SR), sig = F(len);
+  let f = r.random() < .8 ? t.pick(r, 500, 1500) : t.pick(r, 250, 500);
+  for (let k = 0; k < notes; k++) {
+    if (k) f = t.step(f, r.choice([-3, -2, -1, -1, 1, 1, 2, 3]));
+    const n = len - Math.round(k * step * SR), a = r.uniform(.6, 1), c = F(n);
+    for (let j = 0; j < n; j++) {
+      const tt = j / SR, e = Math.exp(-tt * dec) * Math.min(1, j / 80); let v;
+      if (tone === 'sine') v = Math.sin(TAU * f * tt);
+      else if (tone === 'bell') v = Math.sin(TAU * f * tt) + .4 * Math.sin(TAU * 2 * f * tt) * Math.exp(-tt * 3) + .25 * Math.sin(TAU * 3 * f * tt) * Math.exp(-tt * 6);
+      else if (tone === 'glass') v = Math.sin(TAU * f * tt) + .3 * Math.sin(TAU * 4 * f * tt) * Math.exp(-tt * 5);
+      else if (tone === 'fm') v = Math.sin(TAU * f * tt + 1.5 * Math.exp(-tt * 8) * Math.sin(TAU * 2 * f * tt));
+      else v = Math.sin(TAU * f * tt) + .2 * Math.sin(TAU * 2 * f * tt);
+      c[j] = v * e * a;
+    }
+    place(sig, Math.round(k * step * SR), c);
+  }
+  if (r.random() < .5) lpIn(sig, r.uniform(1200, 3500));        // further away
+  normalize(sig); for (let j = 0; j < len; j++) sig[j] *= .2;
+  if (r.random() < .2) { sig.reverse(); return { sig, offset: len }; }   // backwards: swells up and stops on the beat
+  return { sig, offset: 0 };
+}
 function transmissions(ctx, lvl) {
   const { g, mac, t } = ctx, r = ctx.rng(207), count = {}, s16 = g.beat / 4, B = k => Math.round(k * g.beat * SR);
   const VOW = [[730, 1090, 2440], [270, 2290, 3010], [300, 870, 2240], [530, 1840, 2480], [570, 840, 2410]];
@@ -979,11 +1005,11 @@ function transmissions(ctx, lvl) {
   };
   for (let b = ctx.b0; b < ctx.b1; b++) {
     if (r.random() >= .06 + .08 * mac.wet(g.barAt(b))) continue;
-    const kind = r.choice(['call', 'call', 'quindar', 'modem', 'datatape']), x = F(g.barAt(4) + SR), beat0 = r.int(0, 4);
-    if (kind === 'call') {
-      const hi = t.hz(7, 8), lo = t.snap(hi * Math.pow(2, -4 / 12), t.scaleSet);
-      for (const [k, f] of [[0, hi], [1, lo]]) { const n = Math.round(2.4 * SR), c = F(n); for (let j = 0; j < n; j++) { const tt = j / SR; c[j] = (Math.sin(TAU * f * tt) + .3 * Math.sin(TAU * 2 * f * tt) * Math.exp(-tt * 4)) * Math.exp(-tt * 1.6) * Math.min(1, j / 60); } place(x, B(k), c, .7); }
-      place(x, B(3), voice(Math.round(g.bar * r.choice([1, 1.5, 2]) * SR), t.pick(r, 110, 190, t.scaleSet)), .45);
+    const kind = r.choice(['call', 'chime', 'quindar', 'quindar', 'modem', 'datatape']), x = F(g.barAt(6) + SR), beat0 = r.int(0, 4);
+    if (kind === 'call' || kind === 'chime') {
+      const { sig, offset } = chime(r, t, g);
+      place(x, B(4) - offset, sig, 1);                     // the chime's first note (or a reversed chime's peak) lands 4 beats in
+      if (kind === 'call') place(x, B(4 + r.choice([3, 4, 6])), voice(Math.round(g.bar * r.choice([1, 1.5, 2]) * SR), t.pick(r, 110, 190, t.scaleSet)), .35);
     }
     if (kind === 'quindar') {
       const fin = t.snap(2525), fout = t.step(fin, -1), mid = r.choice([4, 6, 8]);
@@ -1006,7 +1032,8 @@ function transmissions(ctx, lvl) {
       while (j < n) { const one = r.random() < .5, f = one ? fa : fb, per = Math.round(SR / f), cyc = one ? 1 : 2; for (let c = 0; c < cyc; c++) for (let k = 0; k < per && j < n; k++, j++) o[j] = (k < per / 2 ? 1 : -1) * .12; }
       place(x, B(1), lpIn(o, 4000), .5);
     }
-    addMono(ctx, x, g.beatAt(b * 4 + beat0), r.uniform(-.5, .5), .25 * lvl, .5); count[kind] = (count[kind] || 0) + 1;
+    const lead = kind === 'call' || kind === 'chime' ? B(4) : 0;   // chime events start 4 beats early, to leave room for a swell
+    addMono(ctx, x, g.beatAt(b * 4 + beat0) - lead, r.uniform(-.5, .5), .25 * lvl, .5); count[kind] = (count[kind] || 0) + 1;
   }
   ctx.events.transmissions = count;
 }
