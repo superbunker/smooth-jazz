@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>smooth-jazz</title>
-<meta name="claude:search" content="A generative drone machine that plays an endless ambient stream or renders long pieces in the browser: heartbeat, drone, pads, AM and shortwave radio noise, space weather and transmissions, all tuned to one key and locked to a tempo grid. Set seed, BPM, key and layer levels, press play and adjust it live, or render a fixed length and save it. Dark panel of sliders and checkboxes with an audio player.">
+<meta name="claude:search" content="A generative drone machine that plays an endless ambient stream or renders long pieces in the browser: heartbeat, drone, pads, AM and shortwave radio noise, space weather and transmissions, all tuned to one key and locked to a tempo grid. Set seed, BPM, key and layer levels, press play and adjust it live, or render a fixed length and save it. Dark panel with a live readout, sliders and round glowing toggles, and an audio player.">
 <style>
   :root { color-scheme: dark; --bg: #14161a; --panel: #1c1f25; --line: #2b2f37; --text: #e4e1da; --dim: #8b8f98; --accent: #d9a45b; --accent2: #7fb0a8; }
   * { box-sizing: border-box; }
@@ -24,19 +24,28 @@
   button { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--dim); }
   .val { color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; font-size: 12px; }
-  .layer { display: grid; grid-template-columns: 22px 150px 1fr 40px; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
-  .layer:first-of-type { border-top: 0; }
-  .layer .name { font-weight: 500; }
-  .layer .desc { grid-column: 2 / 5; color: var(--dim); font-size: 12px; margin-top: -4px; }
-  .layer.off .name, .layer.off input[type=range] { opacity: .4; }
-  .group { color: var(--accent2); font-size: 12px; margin: 12px 0 2px; }
-  .group:first-child { margin-top: 0; }
+  .layer { display: grid; grid-template-columns: 22px 150px 1fr 40px; align-items: center; gap: 10px; padding: 7px 0; }
+  .layer .name { font-weight: 500; position: relative; cursor: default; outline: none; }
+  .layer .name::after { content: attr(data-tip); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 5; white-space: nowrap; background: var(--bg); border: 1px solid var(--line); color: var(--dim); font-size: 12px; font-weight: 400; padding: 3px 8px; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity .12s; }
+  .layer .name:hover::after, .layer .name:focus::after { opacity: 1; transition-delay: .25s; }
+  .layer.off .name, .layer.off input[type=range], .layer.off .val { opacity: .4; }
+  .tog { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1.5px solid var(--dim); background: transparent; position: relative; cursor: pointer; }
+  .tog::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent2); opacity: 0; transform: scale(.3); transition: opacity .15s, transform .15s; }
+  .tog[aria-checked=true] { border-color: var(--accent2); }
+  .tog[aria-checked=true]::after { opacity: 1; transform: scale(1); box-shadow: 0 0 7px var(--accent2); }
+  .tog:hover { border-color: var(--text); }
+  .tog:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .go { display: flex; align-items: center; gap: 14px; }
   .primary { background: var(--accent); color: #1b1407; border: 0; font-weight: 600; padding: 10px 22px; border-radius: 8px; min-width: 96px; }
   .primary:disabled { opacity: .5; cursor: default; }
   .primary.playing { background: var(--accent2); }
   .status { color: var(--dim); font-size: 13px; }
-  .len { color: var(--dim); font-size: 13px; margin-right: -6px; }
+  .len { color: var(--dim); font-size: 13px; margin-left: -6px; }
+  .piece { margin-top: 14px; }
+  .render { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .quiet { color: var(--dim); padding: 5px 12px; }
+  .quiet:disabled { opacity: .5; cursor: default; }
+  .space { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
   .streambox { display: flex; gap: 14px; align-items: stretch; }
   .hud { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; min-height: 66px; }
   .hud .h1 { color: var(--text); font-size: 13px; }
@@ -52,9 +61,10 @@
   .cd.landed { background: var(--accent2); transition: none; }
   .led.flash { opacity: 1 !important; box-shadow: 0 0 6px var(--accent2); transition: none; }
   #seconds { width: 80px; }
-  .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+  .bar { flex: 1; height: 3px; background: var(--bg); border-radius: 2px; overflow: hidden; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-  #msg { color: var(--dim); min-height: 1.4em; margin-top: 8px; font-size: 13px; }
+  #msg { color: var(--dim); margin-top: 6px; font-size: 12px; }
+  #msg:empty { display: none; }
   #result { display: none; }
   #result audio { width: 100%; margin: 6px 0 10px; }
   #info { color: var(--dim); font-size: 12px; white-space: pre-wrap; }
@@ -68,7 +78,6 @@
   <p class="sub">A drone machine on a tempo grid. Everything is tuned to one key; slow things move in bars, hits land on beats.</p>
 
   <section>
-    <h2>Stream</h2>
     <div class="streambox">
       <button id="stream" class="primary">Play</button>
       <div class="hud" id="hud">
@@ -77,12 +86,17 @@
         <div class="cd" id="cd" title="empties when your last edit is heard"><i id="cdbar"></i></div>
       </div>
     </div>
-  </section>
-
-  <section>
-    <h2>Render</h2>
-    <div class="go"><label class="len" for="seconds">Seconds</label><input id="seconds" type="number" min="5" max="720" step="1"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
-    <p class="hint" style="margin:6px 0 0">Rounded to whole 4-bar steps (about 7 s at 140 BPM), up to 12 minutes.</p>
+    <div class="fields piece">
+      <div><label for="seed">Seed</label><div class="seed"><input id="seed" type="number" min="0" step="1"><button id="dice" title="Random seed">Random</button></div></div>
+      <div><label for="bpm">BPM</label><input id="bpm" type="number" min="60" max="180" step="1"></div>
+      <div><label for="key">Key</label><select id="key"></select></div>
+      <div><label for="scale">Scale</label><select id="scale"><option value="major">major</option><option value="minor">minor</option></select></div>
+    </div>
+    <div class="render">
+      <input id="seconds" type="number" min="5" max="720" step="1" aria-label="seconds to render"><span class="len">s</span>
+      <button id="render" class="quiet">Render</button>
+      <div class="bar"><div id="prog"></div></div>
+    </div>
     <div id="msg"></div>
     <div id="result">
       <audio id="player" controls></audio>
@@ -93,24 +107,10 @@
   </section>
 
   <section>
-    <h2>Piece</h2>
-    <div class="fields">
-      <div><label for="seed">Seed</label><div class="seed"><input id="seed" type="number" min="0" step="1"><button id="dice" title="Random seed">Random</button></div></div>
-      <div><label for="bpm">BPM</label><input id="bpm" type="number" min="60" max="180" step="1"></div>
-      <div><label for="key">Key</label><select id="key"></select></div>
-      <div><label for="scale">Scale</label><select id="scale"><option value="major">major</option><option value="minor">minor</option></select></div>
-    </div>
-  </section>
-
-  <section>
-    <h2>Drift</h2>
-    <p class="hint" style="margin:0 0 6px">Where three slow curves centre. They wander around these values, turning every few dozen bars.</p>
+    <h2>Drift &amp; space</h2>
+    <p class="hint" style="margin:0 0 6px">They wander around these values.</p>
     <div id="drift"></div>
-  </section>
-
-  <section>
-    <h2>Space</h2>
-    <div id="space"></div>
+    <div id="space" class="space"></div>
   </section>
 
   <section>
@@ -325,19 +325,19 @@ function grid(bpm) {
 
 const LAYERS = [
   // id, name, salt (its own random stream), default level, which group, what it is
-  { id: 'heart', name: 'heartbeat', salt: 101, def: 1, group: 'blebbing', desc: 'lub on the beat, dub just after; the pulse can double it' },
-  { id: 'drone', name: 'drone', salt: 102, def: 1, group: 'blebbing', desc: 'low root and fifth, breathing over 8 bars' },
-  { id: 'pad', name: 'pad', salt: 103, def: 1, group: 'blebbing', desc: 'warm open chords, changing every 16 to 32 bars' },
-  { id: 'bed', name: 'noise bed', salt: 104, def: 1, group: 'blebbing', desc: 'filtered noise, slowly sweeping' },
-  { id: 'crackle', name: 'dream crackle', salt: 105, def: 1, group: 'blebbing', desc: 'faint distant static; each spell opens on the grid' },
-  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'shifting hiss and fading, hum on notes of the key, whistles and beacons, dial sweeps, static on beats; every phrase and event different' },
-  { id: 'broadcast', name: 'shortwave broadcast', salt: 202, def: 0, group: 'radio', desc: 'the junkyard station, looped by the bar and slowed down' },
-  { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'a fragment of the station smeared out over 8 to 16 bars' },
-  { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, heterodynes, crashes and flares' },
-  { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'slow detuned space pad with a high shimmer, breathing on the half bar' },
-  { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: 'a 16th-note arpeggio from the chord, echoing' },
-  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'faint PA chimes (never the same twice), voices, beeps, modem and data-tape chirps' },
-  { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, saturation, hiss, dropouts and stutters on the grid' },
+  { id: 'heart', name: 'heartbeat', salt: 101, def: 1, group: 'blebbing', desc: 'lub-dub on the beat' },
+  { id: 'drone', name: 'drone', salt: 102, def: 1, group: 'blebbing', desc: 'root and fifth, slowly breathing' },
+  { id: 'pad', name: 'pad', salt: 103, def: 1, group: 'blebbing', desc: 'open chords' },
+  { id: 'bed', name: 'noise bed', salt: 104, def: 1, group: 'blebbing', desc: 'sweeping filtered noise' },
+  { id: 'crackle', name: 'dream crackle', salt: 105, def: 1, group: 'blebbing', desc: 'faint distant static' },
+  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'hiss, hum, whistles, static' },
+  { id: 'broadcast', name: 'shortwave broadcast', salt: 202, def: 0, group: 'radio', desc: 'looped shortwave station' },
+  { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'the station, smeared out' },
+  { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, flares' },
+  { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'high detuned space pad' },
+  { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: '16th arpeggio, echoing' },
+  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'chimes, voices, beeps' },
+  { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, hiss, dropouts' },
 ];
 const DEFAULTS = {
   seed: 112358, minutes: 2, bpm: 140, key: 'A', scale: 'major',
@@ -1244,15 +1244,12 @@ slider($('drift'), 'pulse', 'pulse', 0, 1, .01); $('drift').lastChild.title = 'c
 slider($('space'), 'reverb', 'reverb', 0, .6, .01);
 slider($('space'), 'width', 'width', 0, 1, .01);
 
-// layers
-const groups = { blebbing: 'from blebbing', radio: 'radio', space: 'space' };
-let lastGroup = null;
+// layers: one plain list; round toggles; a few words about each on hover (or tap the name)
 for (const l of SJ.LAYERS) {
-  if (l.group !== lastGroup) { const g = document.createElement('div'); g.className = 'group'; g.textContent = groups[l.group]; $('layers').appendChild(g); lastGroup = l.group; }
   const row = document.createElement('div'); row.className = 'layer' + (S.on[l.id] ? '' : ' off');
-  row.innerHTML = `<input type="checkbox" ${S.on[l.id] ? 'checked' : ''}><span class="name">${l.name}</span><input type="range" min="0.05" max="2" step="0.05" value="${S.layers[l.id]}"><span class="val">${(+S.layers[l.id]).toFixed(2)}</span><span class="desc">${l.desc}</span>`;
-  const [cb, rg, val] = [row.querySelector('input[type=checkbox]'), row.querySelector('input[type=range]'), row.querySelector('.val')];
-  cb.onchange = () => { S.on[l.id] = cb.checked; row.classList.toggle('off', !cb.checked); changed('live'); };
+  row.innerHTML = `<button class="tog" role="switch" aria-checked="${!!S.on[l.id]}" aria-label="${l.name}"></button><span class="name" tabindex="0" data-tip="${l.desc}">${l.name}</span><input type="range" min="0.05" max="2" step="0.05" value="${S.layers[l.id]}" aria-label="${l.name} level"><span class="val">${(+S.layers[l.id]).toFixed(2)}</span>`;
+  const [tg, rg, val] = [row.querySelector('.tog'), row.querySelector('input[type=range]'), row.querySelector('.val')];
+  tg.onclick = () => { S.on[l.id] = !S.on[l.id]; tg.setAttribute('aria-checked', S.on[l.id]); row.classList.toggle('off', !S.on[l.id]); changed('live'); };
   rg.oninput = () => { S.layers[l.id] = +rg.value; val.textContent = (+rg.value).toFixed(2); }; rg.onchange = () => changed('live');
   $('layers').appendChild(row);
 }
@@ -1299,8 +1296,8 @@ $('render').onclick = () => {
       $('result').style.display = 'block';
       $('msg').textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(1)} s.`;
       const mins = Math.floor(i.seconds / 60), secs = Math.round(i.seconds % 60);
-      const LBL = { heartbeats: 'heartbeats', crackle: 'crackle spells', dialSweeps: 'dial sweeps', staticCrashes: 'static crashes', broadcastPhrases: 'broadcast phrases', stretchedPhrases: 'stretched phrases', sequencerPhrases: 'sequencer phrases', tapeDropouts: 'tape dropouts', tapeStutters: 'tape stutters', weather: 'weather', transmissions: 'transmissions' };
-      const ev = Object.entries(i.events).map(([k, v]) => typeof v === 'object' ? `${LBL[k] || k}: ${Object.entries(v).map(([a, b]) => b + ' ' + a).join(', ') || 'none'}` : `${v} ${LBL[k] || k}`).join(' · ');
+      const LBL = { heartbeats: 'heartbeats', crackle: 'crackle spells', dialSweeps: 'dial sweeps', staticCrashes: 'static crashes', broadcastPhrases: 'broadcast phrases', stretchedPhrases: 'stretched phrases', sequencerPhrases: 'sequencer phrases', tapeDropouts: 'tape dropouts', tapeStutters: 'tape stutters', weather: 'weather', transmissions: 'transmissions', carriers: 'carriers', static: 'static' };
+      const ev = Object.entries(i.events).filter(([k, v]) => typeof v === 'object' ? Object.keys(v).length : v > 0).map(([k, v]) => typeof v === 'object' ? `${LBL[k] || k}: ${Object.entries(v).map(([a, b]) => b + ' ' + a).join(', ')}` : `${v} ${LBL[k] || k}`).join(' · ');
       $('info').textContent = `${i.key} · ${i.bpm} BPM · ${i.bars} bars · ${mins}:${String(secs).padStart(2, '0')} · chords: ${i.chords.map(c => `${c.chord} at bar ${c.bar + 1}`).join(', ')}\n${ev}`;
       worker.terminate(); worker = null;
     }

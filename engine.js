@@ -200,19 +200,19 @@ function grid(bpm) {
 
 const LAYERS = [
   // id, name, salt (its own random stream), default level, which group, what it is
-  { id: 'heart', name: 'heartbeat', salt: 101, def: 1, group: 'blebbing', desc: 'lub on the beat, dub just after; the pulse can double it' },
-  { id: 'drone', name: 'drone', salt: 102, def: 1, group: 'blebbing', desc: 'low root and fifth, breathing over 8 bars' },
-  { id: 'pad', name: 'pad', salt: 103, def: 1, group: 'blebbing', desc: 'warm open chords, changing every 16 to 32 bars' },
-  { id: 'bed', name: 'noise bed', salt: 104, def: 1, group: 'blebbing', desc: 'filtered noise, slowly sweeping' },
-  { id: 'crackle', name: 'dream crackle', salt: 105, def: 1, group: 'blebbing', desc: 'faint distant static; each spell opens on the grid' },
-  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'shifting hiss and fading, hum on notes of the key, whistles and beacons, dial sweeps, static on beats; every phrase and event different' },
-  { id: 'broadcast', name: 'shortwave broadcast', salt: 202, def: 0, group: 'radio', desc: 'the junkyard station, looped by the bar and slowed down' },
-  { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'a fragment of the station smeared out over 8 to 16 bars' },
-  { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, heterodynes, crashes and flares' },
-  { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'slow detuned space pad with a high shimmer, breathing on the half bar' },
-  { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: 'a 16th-note arpeggio from the chord, echoing' },
-  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'faint PA chimes (never the same twice), voices, beeps, modem and data-tape chirps' },
-  { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, saturation, hiss, dropouts and stutters on the grid' },
+  { id: 'heart', name: 'heartbeat', salt: 101, def: 1, group: 'blebbing', desc: 'lub-dub on the beat' },
+  { id: 'drone', name: 'drone', salt: 102, def: 1, group: 'blebbing', desc: 'root and fifth, slowly breathing' },
+  { id: 'pad', name: 'pad', salt: 103, def: 1, group: 'blebbing', desc: 'open chords' },
+  { id: 'bed', name: 'noise bed', salt: 104, def: 1, group: 'blebbing', desc: 'sweeping filtered noise' },
+  { id: 'crackle', name: 'dream crackle', salt: 105, def: 1, group: 'blebbing', desc: 'faint distant static' },
+  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'hiss, hum, whistles, static' },
+  { id: 'broadcast', name: 'shortwave broadcast', salt: 202, def: 0, group: 'radio', desc: 'looped shortwave station' },
+  { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'the station, smeared out' },
+  { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, flares' },
+  { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'high detuned space pad' },
+  { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: '16th arpeggio, echoing' },
+  { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'chimes, voices, beeps' },
+  { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, hiss, dropouts' },
 ];
 const DEFAULTS = {
   seed: 112358, minutes: 2, bpm: 140, key: 'A', scale: 'major',
