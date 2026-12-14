@@ -205,7 +205,7 @@ const LAYERS = [
   { id: 'pad', name: 'pad', salt: 103, def: 1, group: 'blebbing', desc: 'warm open chords, changing every 16 to 32 bars' },
   { id: 'bed', name: 'noise bed', salt: 104, def: 1, group: 'blebbing', desc: 'filtered noise, slowly sweeping' },
   { id: 'crackle', name: 'dream crackle', salt: 105, def: 1, group: 'blebbing', desc: 'faint distant static; each spell opens on the grid' },
-  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'hiss and fading, mains hum on the root, whistles parked on notes, dial sweeps and static on beats' },
+  { id: 'am', name: 'AM noise', salt: 201, def: 1, group: 'radio', desc: 'shifting hiss and fading, hum on notes of the key, whistles and beacons, dial sweeps, static on beats; every phrase and event different' },
   { id: 'broadcast', name: 'shortwave broadcast', salt: 202, def: 0, group: 'radio', desc: 'the junkyard station, looped by the bar and slowed down' },
   { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'a fragment of the station smeared out over 8 to 16 bars' },
   { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, heterodynes, crashes and flares' },
@@ -462,46 +462,110 @@ function crackle(ctx, lvl) {
 // =====================================================================
 //  RADIO LAYERS
 // =====================================================================
-// AM noise: hiss with slow fading, mains hum on the root, whistles parked on notes of the scale,
-// the dial sweeping between stations (starting on a beat, landing on a note), and static crashes on beats.
+// AM noise, different from phrase to phrase and event to event (all of it in key and on the grid):
+//  hiss    each 8-bar phrase picks a band (broadcast AM, narrow shortwave, dark, thin), a fade rate, depth and level,
+//          and eases into them over 2 bars
+//  hum     each 16-bar phrase decides whether there is hum, on which note (root in three octaves, or the fifth), how
+//          buzzy, and how it swells; phrases cross-fade over 2 bars
+//  carriers  whistles held on notes: steady, drifting between notes, keyed in a 16th or 8th pattern, a beating pair,
+//          or pulsing; pure or a little buzzy, sometimes muffled, 2 to 12 bars
+//  dial    sweeps onto a note (glide, S-curve, overshoot and settle, or wobble), one whistle or two, with other stations
+//          flicking past in 16ths; sometimes muffled or reversed
+//  static  on beats: a crack, a burst, a cluster of cracks on 16ths, a low rumble, or a falling zap
 function amNoise(ctx, lvl) {
-  const { g, mac, t, i0, n, pre, b0, b1 } = ctx, p0 = i0 - pre, m = pre + n, r = ctx.rng(201), fx = ctx.fixed(201);
-  const fadeP = g.barAt(4), fph = fx.uniform(0, 1), wav = [0, 1, 2].map(() => [fx.uniform(.008, .04), fx.uniform(0, TAU)]);
-  for (let c = 0; c < 2; c++) {                                          // hiss, fading every 4 bars and wandering
-    const x = bpIn(r.noise(m), 300, 3500);
+  const { g, mac, t, o, i0, n, pre, b0, b1 } = ctx, p0 = i0 - pre, m = pre + n, r = ctx.rng(201), barN = g.bar * SR, events = { carriers: {}, dial: 0, static: {} };
+  const cache = new Map(), seeded = (salt, k) => RNG(hash32(hash32(o.seed, salt), k + 1));
+
+  // ---- hiss ----
+  const hissP = k => {
+    if (!cache.has('h' + k)) {
+      const q = seeded(2011, k), kind = q.choice(['am', 'am', 'sw', 'dark', 'thin']), band = { am: [300, 3500], sw: [500, 2800], dark: [150, 1500], thin: [1200, 4500] }[kind];
+      cache.set('h' + k, { lo: band[0] * q.uniform(.8, 1.25), hi: band[1] * q.uniform(.8, 1.25), fade: q.choice([1, 2, 4, 4, 8]) * barN, depth: q.uniform(.3, .9), ph: q.uniform(0, 1), lv: q.uniform(.6, 1.3) });
+    }
+    return cache.get('h' + k);
+  };
+  const hissAt = i => { const bar = Math.max(0, i) / barN, k = Math.floor(bar / 8), w = smoothstep((bar - k * 8) / 2); return [k > 0 ? hissP(k - 1) : hissP(k), hissP(k), w]; };
+  const fg = (P, i) => { const q = .5 + .5 * Math.cos(TAU * (i / P.fade + P.ph)); return (1 - P.depth + P.depth * q * q) * P.lv; };
+  const wq = ctx.fixed(2014), wav = [0, 1, 2].map(() => [wq.uniform(.008, .04), wq.uniform(0, TAU)]);
+  for (let c = 0; c < 2; c++) {
+    const x = r.noise(m);
+    sweep(x, 'hp', j => { const [a, b, w] = hissAt(p0 + j); return lerp(a.lo, b.lo, w) * (c ? 1.03 : 1); }, Math.SQRT1_2, 256, x, p0);
+    sweep(x, 'lp', j => { const [a, b, w] = hissAt(p0 + j); return lerp(a.hi, b.hi, w) * (c ? 1.03 : 1); }, Math.SQRT1_2, 256, x, p0);
     for (let j = 0; j < m; j += 64) {
-      const wl = (.6 + .8 * mac.wet(p0 + j)) * .024 * lvl;
-      for (let k = j; k < Math.min(m, j + 64); k++) { const i = p0 + k, tt = i / SR, q = .5 + .5 * Math.cos(TAU * (i / fadeP + fph)); let w = 0; for (const [f, p] of wav) w += Math.sin(TAU * f * tt + p); x[k] *= (.3 + .7 * q * q) * (.75 + w / 12) * wl; }
+      const i = p0 + j, [a, b, w] = hissAt(i), wl = (.6 + .8 * mac.wet(i)) * .024 * lvl;
+      for (let k = j; k < Math.min(m, j + 64); k++) { const ii = p0 + k, tt = ii / SR; let wd = 0; for (const [f, p] of wav) wd += Math.sin(TAU * f * tt + p); x[k] *= lerp(fg(a, ii), fg(b, ii), w) * (.75 + wd / 12) * wl; }
     }
     addWinCh(ctx, c, x, .15);
   }
-  { const hf = t.rootHz * 2, hum = F(m), P8 = g.barAt(8);              // mains hum on the root, with its octave and fifth
-    for (let k = 0; k < m; k++) { const i = p0 + k, ph = TAU * hf * i / SR; hum[k] = Math.tanh(1.5 * (Math.sin(ph) + .5 * Math.sin(2 * ph) + .3 * Math.sin(3 * ph))) * (.7 + .3 * Math.cos(TAU * i / P8)); }
-    addWin(ctx, hum, 0, .006 * lvl); }
-  let sweeps = 0, crashes = 0;
-  const s16 = Math.round(g.beat / 4 * SR);
+
+  // ---- hum ----
+  { const hum = F(m), bA = Math.floor(Math.max(0, p0) / barN / 16) - 1, bB = Math.floor((p0 + m) / barN / 16);
+    for (let k = Math.max(0, bA); k <= bB; k++) {
+      const q = seeded(2012, k); if (q.random() >= .75) continue;
+      const f = t.rootHz * q.choice([1, 2, 2, 4, 3]), a2 = q.uniform(0, .8), a3 = q.uniform(0, .5), drive = q.uniform(.6, 3), lv = q.uniform(.5, 1.4), sw = q.choice([4, 8, 16]) * barN, swd = q.uniform(.1, .5);
+      for (let j = 0; j < m; j++) {
+        const i = p0 + j, bar = i / barN, e = smoothstep((bar - k * 16) / 2) * (1 - smoothstep((bar - (k + 1) * 16) / 2)); if (e <= 0) continue;
+        const ph = TAU * f * i / SR; hum[j] += Math.tanh(drive * (Math.sin(ph) + a2 * Math.sin(2 * ph) + a3 * Math.sin(3 * ph))) / Math.tanh(drive) * lv * e * (1 - swd + swd * Math.cos(TAU * i / sw));
+      }
+    }
+    addWin(ctx, hum, 0, .005 * lvl); }
+
+  // ---- events, bar by bar ----
+  const s16 = g.beat / 4;
   for (let b = b0; b < b1; b++) {
-    if (r.random() < 1 / 12) {                                          // a carrier: a whistle held on a note for bars at a time
-      const lenB = r.int(4, 13), fb = r.int(2, 4), f = t.pick(r, 1000, 2600), wr = r.uniform(.1, .3), gn = r.uniform(.002, .005), p = r.uniform(-.5, .5);
-      const nn = g.barAt(b + lenB) - g.barAt(b), fn = g.barAt(fb), x = F(nn); let ph = 0;
-      for (let j = 0; j < nn; j++) { ph += TAU * f * (1 + .0017 * Math.sin(TAU * wr * j / SR)) / SR; x[j] = Math.sin(ph) * smoothstep(j / fn) * smoothstep((nn - j) / fn); }
-      addMono(ctx, x, g.barAt(b), p, gn * lvl, .3);
+    if (r.random() < 1 / 10) {                                                     // a carrier
+      const kind = r.choice(['steady', 'steady', 'drift', 'keyed', 'beating', 'pulse']), lenB = r.int(2, 13), nn = g.barAt(b + lenB) - g.barAt(b), fn = Math.min(nn / 2, g.barAt(r.int(1, 4)));
+      const f0 = r.random() < .85 ? t.pick(r, 700, 3000) : t.pick(r, 3000, 4500), buzz = r.random() < .3 ? r.uniform(1.5, 4) : 0, gn = r.uniform(.0015, .005), x = F(nn);
+      const wob = r.uniform(.0003, .0035), wr = r.uniform(.05, .4), path = [f0, t.step(f0, r.choice([-2, -1, 1, 2])), t.step(f0, r.choice([-1, 1]))].slice(0, r.choice([2, 3]));
+      const pat = Array.from({ length: 16 }, () => r.random() < .55), gate = r.choice([1, 2]) * s16, pulseP = r.choice([1, 2]) * g.beat, beatHz = r.random() < .5 ? 1 / g.beat : 1 / g.bar;
+      let ph = 0, ph2 = 0;
+      for (let j = 0; j < nn; j++) {
+        const tt = j / SR, u = j / nn; let f = f0, a = 1;
+        if (kind === 'drift') { const seg = Math.min(path.length - 1, Math.floor(u * path.length)), v = smoothstep(u * path.length - seg); f = seg + 1 < path.length ? path[seg] * Math.pow(path[seg + 1] / path[seg], v) : path[seg]; }
+        if (kind === 'keyed') { const st = Math.floor(tt / gate), inS = tt - st * gate; a = pat[st % 16] ? Math.min(1, inS / .004, (gate - inS) / .004) : 0; }
+        if (kind === 'pulse') a = .5 + .5 * Math.cos(TAU * tt / pulseP);
+        ph += TAU * f * (1 + wob * Math.sin(TAU * wr * tt)) / SR; let v = Math.sin(ph);
+        if (kind === 'beating') { ph2 += TAU * (f + beatHz) / SR; v = (v + Math.sin(ph2)) / 2; }
+        if (buzz) v = Math.tanh(v * buzz) / Math.tanh(buzz);
+        x[j] = v * a * smoothstep(j / fn) * smoothstep((nn - j) / fn);
+      }
+      if (r.random() < .4) lpIn(x, r.uniform(1200, 3000));
+      addMono(ctx, x, g.barAt(b), r.uniform(-.6, .6), gn * lvl, .3); events.carriers[kind] = (events.carriers[kind] || 0) + 1;
     }
-    if (r.random() < .08 + .12 * mac.wet(g.barAt(b))) {                // the dial: a whistle gliding onto a note, other stations flicking past in 16ths
-      const at = g.beatAt(b * 4 + r.int(0, 4)), nn = Math.round(r.choice([1, 2, 2, 3]) * g.beat * SR), fa = t.pick(r, 600, 3000), fz = t.pick(r, 600, 3000), x = F(nn);
-      const atk = Math.round(.01 * SR), rel = Math.round(.015 * SR); let ph = 0;
-      for (let j = 0; j < nn; j++) { ph += TAU * fa * Math.pow(fz / fa, Math.min(1, j / (nn * .8))) / SR; x[j] = Math.sin(ph) * Math.min(1, j / atk, (nn - 1 - j) / rel) * .02; }
-      for (let q = 0; q * s16 < nn; q++) if (r.random() < .6) { const nz = bp(r.noise(s16), fz * .7, fz * 1.4); for (let k = 0; k < s16 && q * s16 + k < nn; k++) x[q * s16 + k] += nz[k] * Math.exp(-k / (s16 * .35)) * .05; }
-      addMono(ctx, x, at, r.uniform(-.6, .6), lvl, .3); sweeps++;
+    if (r.random() < .08 + .12 * mac.wet(g.barAt(b))) {                            // the dial
+      const at = g.beatAt(b * 4 + r.int(0, 4)) + (r.random() < .3 ? Math.round(g.beat / 2 * SR) : 0), beats = r.choice([1, 2, 2, 3, 4]), nn = Math.round(beats * g.beat * SR), x = F(nn);
+      const shape = r.choice(['glide', 'scurve', 'overshoot', 'wobble']), fz = t.pick(r, 600, 3000), voices = r.random() < .3 ? 2 : 1, atk = Math.round(.01 * SR), rel = Math.round(.015 * SR);
+      for (let v = 0; v < voices; v++) {
+        const tgt = v ? t.step(fz, r.choice([-2, 2])) : fz, fa = t.pick(r, 400, 3500), over = t.step(tgt, fa < tgt ? 1 : -1), amp = v ? .6 : 1; let ph = 0;
+        for (let j = 0; j < nn; j++) {
+          const u = Math.min(1, j / (nn * .8)); let f;
+          if (shape === 'glide') f = fa * Math.pow(tgt / fa, u);
+          else if (shape === 'scurve') f = fa * Math.pow(tgt / fa, smoothstep(u));
+          else if (shape === 'overshoot') f = u < .6 ? fa * Math.pow(over / fa, smoothstep(u / .6)) : over * Math.pow(tgt / over, smoothstep((u - .6) / .4));
+          else f = fa * Math.pow(tgt / fa, u) * (1 + .01 * Math.sin(TAU * 7 * j / SR) * (1 - u));
+          ph += TAU * f / SR; x[j] += Math.sin(ph) * Math.min(1, j / atk, (nn - 1 - j) / rel) * .02 * amp;
+        }
+      }
+      const dens = r.uniform(.2, .9), lo = r.uniform(.4, .9), hi = r.uniform(1.2, 2.2), st = Math.round(s16 * SR);
+      for (let q = 0; q * st < nn; q++) if (r.random() < dens) { const nz = bp(r.noise(st), fz * lo, fz * hi); for (let k = 0; k < st && q * st + k < nn; k++) x[q * st + k] += nz[k] * Math.exp(-k / (st * r.uniform(.2, .5))) * .05; }
+      if (r.random() < .15) x.reverse();
+      if (r.random() < .4) lpIn(x, r.uniform(1500, 3000));
+      addMono(ctx, x, at, r.uniform(-.6, .6), r.uniform(.6, 1.3) * lvl, .3); events.dial++;
     }
-    for (let kb = b * 4; kb < b * 4 + 4; kb++) {                        // static crashes, on beats
+    for (let kb = b * 4; kb < b * 4 + 4; kb++) {                                     // static, on beats
       const i = g.beatAt(kb); if (r.random() >= .03 + .05 * mac.wet(i)) continue;
-      const nn = Math.round(r.uniform(.1, .35) * SR), x = r.noise(nn), d = r.uniform(4, 10);
-      for (let j = 0; j < nn; j++) x[j] *= Math.exp(-d * j / nn) * (r.random() < .02 ? 3 : 1);
-      addMono(ctx, bp(x, 200, 4000), i, r.uniform(-.7, .7), r.uniform(.03, .08) * lvl, .3); crashes++;
+      const kind = r.choice(['crack', 'crack', 'burst', 'burst', 'cluster', 'rumble', 'zap']); let x;
+      const shot = (dur, d) => { const nn = Math.round(dur * SR), y = r.noise(nn); for (let j = 0; j < nn; j++) y[j] *= Math.exp(-d * j / nn) * (r.random() < .02 ? 3 : 1); return y; };
+      if (kind === 'crack') x = bp(shot(r.uniform(.04, .12), r.uniform(6, 12)), r.uniform(800, 2000), r.uniform(4000, 7000));
+      if (kind === 'burst') x = bp(shot(r.uniform(.15, .4), r.uniform(4, 9)), r.uniform(150, 400), r.uniform(2500, 4500));
+      if (kind === 'cluster') { const cnt = r.int(2, 7); x = F(Math.round((cnt * s16 + .15) * SR)); for (let c = 0, q = 0; c < cnt; c++, q += r.choice([1, 1, 2])) place(x, Math.round(q * s16 * SR), bp(shot(r.uniform(.03, .08), 9), 1000, 6000), r.uniform(.4, 1)); }
+      if (kind === 'rumble') x = lp(shot(r.uniform(.5, 1.5), r.uniform(2, 4)), r.uniform(120, 600), 4);
+      if (kind === 'zap') { const nn = Math.round(r.uniform(.1, .25) * SR), y = shot(nn / SR, 5), fa = r.uniform(2500, 5000), fb = r.uniform(300, 900); x = sweep(y, 'bp', j => fa * Math.pow(fb / fa, j / nn), 6, 64); }
+      if (r.random() < .35) lpIn(x, r.uniform(1500, 3000));
+      addMono(ctx, x, i, r.uniform(-.7, .7), r.uniform(.03, .08) * (kind === 'rumble' ? 2 : 1) * lvl, .3); events.static[kind] = (events.static[kind] || 0) + 1;
     }
   }
-  ctx.events.dialSweeps = sweeps; ctx.events.staticCrashes = crashes;
+  ctx.events.carriers = events.carriers; ctx.events.dialSweeps = events.dial; ctx.events.static = events.static;
 }
 
 // ---------------------------------------------------------------------

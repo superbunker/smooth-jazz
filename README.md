@@ -50,7 +50,7 @@ one on or off leaves the rest of the piece unchanged.
 | pad | five sine voices per chord; chords change every 16, 24 or 32 bars and cross-fade over the bar line |
 | noise bed | band-passed noise with its centre sweeping, in whole bars |
 | dream crackle | faint distant static. Each spell opens with a pop on a 16th. |
-| AM noise | hiss that fades every 4 bars, mains hum on the root, whistles held on notes, dial sweeps that start on a beat and glide onto a note, static crashes on beats |
+| AM noise | different from phrase to phrase and event to event: hiss whose band, fading and level change every 8 bars; mains hum on notes of the key (or none) every 16 bars; carriers (steady, drifting, keyed beacons, beating pairs, pulsing); dial sweeps gliding onto notes in several shapes; static on beats (cracks, bursts, 16th clusters, rumbles, zaps) |
 | shortwave broadcast | the junkyard station from ghost_shortwave, retuned to the key: loops of 1, 2 or 4 bars, cut on bar lines and slowed by whole octaves so they stay on the grid |
 | stretched station | a second or two of the station smeared out over 8 or 16 bars |
 | space weather | whistlers falling onto a note, trills in 16ths or 32nds, heterodynes, crashes on beats, flares pulsing in 8ths |
