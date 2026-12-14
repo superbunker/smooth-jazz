@@ -53,17 +53,17 @@
   .quiet { padding: 6px 14px; }
   .quiet:disabled { opacity: .5; cursor: default; }
   .space { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
-  .streambox { display: flex; gap: 14px; align-items: stretch; }
-  .hud { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; min-height: 66px; }
+  .streambox { display: flex; gap: 16px; align-items: center; }
+  .hud { flex: 1; border-left: 2px solid rgba(127, 176, 168, .35); padding: 4px 0 4px 14px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; min-height: 44px; display: flex; flex-direction: column; justify-content: center; }
   .hud .h1 { color: var(--text); font-size: 13px; }
   .hud .h1.idle { color: var(--dim); font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   .hud .h1 .sep { color: var(--dim); margin: 0 6px; }
   .hud .h2 { color: var(--accent2); overflow-wrap: anywhere; }
-  .hud { position: relative; padding-right: 26px; }
-  .buf { position: absolute; top: 7px; right: 10px; display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--dim); }
+  .hud { position: relative; padding-right: 48px; }
+  .buf { position: absolute; top: 50%; transform: translateY(-50%); right: 0; display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--dim); }
   .led { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); opacity: 0; transition: opacity .4s, background .2s, box-shadow .2s; }
   .led.busy { background: var(--accent); }
-  .cd { height: 4px; margin-top: 10px; background: var(--line); border-radius: 2px; overflow: hidden; transition: background .3s; }
+  .cd { height: 2px; margin-top: 7px; background: rgba(139, 143, 152, .18); border-radius: 1px; overflow: hidden; transition: background .3s; }
   .cd i { display: block; height: 100%; width: 0; background: var(--accent2); }
   .cd.landed { background: var(--accent2); transition: none; }
   .led.flash { opacity: 1 !important; box-shadow: 0 0 6px var(--accent2); transition: none; }
