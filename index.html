@@ -37,6 +37,18 @@
   .primary.playing { background: var(--accent2); }
   .status { color: var(--dim); font-size: 13px; }
   .len { color: var(--dim); font-size: 13px; margin-right: -6px; }
+  .streambox { display: flex; gap: 14px; align-items: stretch; }
+  .hud { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; min-height: 66px; }
+  .hud .h1 { color: var(--text); font-size: 13px; }
+  .hud .h1.idle { color: var(--dim); font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  .hud .h1 .sep { color: var(--dim); margin: 0 6px; }
+  .hud .h2 { color: var(--accent2); overflow-wrap: anywhere; }
+  .hud .h3 { display: flex; align-items: center; gap: 8px; color: var(--dim); margin-top: 2px; flex-wrap: wrap; }
+  .hud .h3 b { color: var(--text); font-weight: 500; }
+  .hud .h3[hidden] { display: none; }
+  .meter { width: 70px; height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin-right: 10px; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--accent); }
+  #mchg { background: var(--accent2); }
   #seconds { width: 80px; }
   .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
@@ -52,6 +64,21 @@
 <main>
   <h1>smooth-jazz</h1>
   <p class="sub">A drone machine on a tempo grid. Everything is tuned to one key; slow things move in bars, hits land on beats.</p>
+
+  <section>
+    <h2>Stream</h2>
+    <div class="streambox">
+      <button id="stream" class="primary">Play</button>
+      <div class="hud" id="hud">
+        <div class="h1 idle" id="hpos">Plays forever, 4 bars at a time. Edits are heard a few bars later.</div>
+        <div class="h2" id="hplay"></div>
+        <div class="h3" id="hmeters" hidden>
+          <span>ready <b id="hready">0</b> s</span><span class="meter"><i id="mready"></i></span>
+          <span>changes at bar <b id="hchg">–</b></span><span class="meter"><i id="mchg"></i></span>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section>
     <h2>Piece</h2>
@@ -70,18 +97,8 @@
   </section>
 
   <section>
-    <h2>Layers</h2>
-    <div id="layers"></div>
-  </section>
-
-  <section>
     <h2>Space</h2>
     <div id="space"></div>
-  </section>
-
-  <section>
-    <h2>Stream</h2>
-    <div class="go"><button id="stream" class="primary">Play</button><span id="smsg" class="status">Plays forever, made 4 bars at a time. Changes to drift, layers and space are heard from the next unrendered 4 bars; changing seed, BPM, key or scale starts it again.</span></div>
   </section>
 
   <section>
@@ -96,6 +113,12 @@
       <div id="info"></div>
     </div>
   </section>
+
+  <section>
+    <h2>Layers</h2>
+    <div id="layers"></div>
+  </section>
+
   <p class="hint">Settings are remembered in this browser. Same seed and settings give the same piece.</p>
 </main>
 
@@ -1200,22 +1223,22 @@ function startStream() {
   ac.resume();
   sw = new Worker(URL.createObjectURL(new Blob([SRC], { type: 'text/javascript' })));
   playing = true; queue = []; pending = 0; nextAt = 0;
-  $('stream').textContent = 'Stop'; $('stream').classList.add('playing'); $('smsg').textContent = 'rendering the first bars…';
+  $('stream').textContent = 'Stop'; $('stream').classList.add('playing'); hud('rendering the first bars…', true);
   sw.onmessage = e => {
     const m = e.data;
     if (m.type === 'stream-info') sinfo = m.info;
     if (m.type === 'chunk') { pending--; schedule(m); fill(); }
-    if (m.type === 'error') { console.error(m.message); stopStream(); $('smsg').textContent = 'Error: ' + m.message.split('\n')[0]; }
+    if (m.type === 'error') { console.error(m.message); stopStream(); hud('Error: ' + m.message.split('\n')[0].replace(/[&<>]/g, ''), true); }
   };
   sw.postMessage({ cmd: 'stream-start', options: options() });
   fill();
-  timer = setInterval(tick, 250);
+  timer = setInterval(tick, 100);
 }
 function stopStream() {
   playing = false; clearInterval(timer);
   for (const c of queue) try { c.src.stop(); } catch (e) {}
   queue = []; if (sw) sw.terminate(); sw = null; if (ac) ac.close(); ac = null;
-  $('stream').textContent = 'Play'; $('stream').classList.remove('playing'); $('smsg').textContent = 'Stopped.';
+  $('stream').textContent = 'Play'; $('stream').classList.remove('playing'); hud('Stopped.', true);
 }
 function fill() {
   if (!playing) return;
@@ -1232,13 +1255,22 @@ function schedule(m) {
   queue.push({ start: nextAt, end: nextAt + n / 44100, bar0: m.bar0, bars: m.bars, chord: m.chord, layers: m.layers, src });
   nextAt += n / 44100;
 }
+const SHORT = { heart: 'heart', drone: 'drone', pad: 'pad', bed: 'bed', crackle: 'crackle', am: 'AM', broadcast: 'broadcast', stretch: 'stretch', weather: 'weather', shimmer: 'shimmer', sequencer: 'seq', transmissions: 'trans', tape: 'tape' };
+function hud(pos, idle = false) { $('hpos').innerHTML = pos; $('hpos').classList.toggle('idle', idle); $('hmeters').hidden = idle; if (idle) $('hplay').textContent = ''; }
 function tick() {
   if (!playing || !ac) return;
-  const now = ac.currentTime, cur = queue.find(c => c.start <= now && now < c.end), last = queue[queue.length - 1];
   fill();
-  if (!cur) { if (!queue.length) $('smsg').textContent = 'rendering the first bars…'; return; }
-  const bar = cur.bar0 + Math.floor((now - cur.start) / (cur.end - cur.start) * cur.bars) + 1;
-  $('smsg').textContent = `bar ${bar} · ${sinfo ? sinfo.key + ' · ' : ''}${cur.chord} · ${cur.layers.join(', ')}  —  ${Math.round(last.end - now)} s ready ahead; changes start at bar ${last.bar0 + last.bars + 1}`;
+  const now = ac.currentTime, cur = queue.find(c => c.start <= now && now < c.end), last = queue[queue.length - 1];
+  if (!cur || !last) { if (!queue.length) hud('rendering the first bars…', true); return; }
+  const chunkSec = cur.end - cur.start, bar = cur.bar0 + Math.floor((now - cur.start) / chunkSec * cur.bars) + 1;
+  const ready = last.end - now;
+  // a chunk already being made was asked for before this moment's edits, so they land after it
+  const chgBar = last.bar0 + last.bars * (1 + pending) + 1, chgIn = ready + pending * chunkSec;
+  const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  hud(`bar ${bar}<span class="sep">·</span>${esc(cur.chord)}<span class="sep">·</span>${esc(sinfo ? sinfo.key : '')}<span class="sep">·</span>${sinfo ? sinfo.bpm + ' bpm' : ''}`);
+  $('hplay').textContent = cur.layers.map(l => SHORT[l] || l).join(' · ');
+  $('hready').textContent = Math.round(ready); $('mready').style.width = Math.min(100, ready / (AHEAD * chunkSec) * 100) + '%';
+  $('hchg').textContent = chgBar; $('mchg').style.width = Math.min(100, chgIn / ((AHEAD + 1) * chunkSec) * 100) + '%';
 }
 
 // ---------- saving from an artifact: the WAV inside a zip (stored, not compressed), through the downloads capability ----------
