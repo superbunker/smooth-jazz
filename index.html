@@ -142,7 +142,7 @@
 <script id="engine-src" type="text/plain">
 // engine.js — smooth-jazz: a seeded drone machine on a tempo grid. No dependencies.
 // Layers: heartbeat, drone, pad, noise bed and dream crackle (from blebbing); AM noise, shortwave broadcast,
-// stretched station, space weather, shimmer pad, sequencer, transmissions and tape (from ghost_shortwave / haunt).
+// stretched station, space weather, shimmer pad, pulsar, transmissions and tape (from ghost_shortwave / haunt).
 // Everything is tuned to one key and placed on one tempo grid: slow things turn on bar lines, hits land on beats.
 //
 // It plays as an endless stream, made 4 bars at a time (Stream), or renders a fixed length to WAV (render), which is
@@ -352,7 +352,7 @@ const LAYERS = [
   { id: 'stretch', name: 'stretched station', salt: 203, def: 0, group: 'radio', desc: 'the station, smeared out' },
   { id: 'weather', name: 'space weather', salt: 204, def: 0, group: 'radio', desc: 'whistlers, trills, flares' },
   { id: 'shimmer', name: 'shimmer pad', salt: 205, def: 0, group: 'space', desc: 'high detuned space pad' },
-  { id: 'sequencer', name: 'sequencer', salt: 206, def: 0, group: 'space', desc: '16th arpeggio, echoing' },
+  { id: 'pulsar', name: 'pulsar', salt: 206, def: 0, group: 'space', desc: 'distant radio pulses' },
   { id: 'transmissions', name: 'transmissions', salt: 207, def: 0, group: 'space', desc: 'chimes, voices, beeps' },
   { id: 'tape', name: 'tape', salt: 208, def: 0, group: 'space', desc: 'wow, hiss, dropouts' },
 ];
@@ -366,6 +366,8 @@ const DEFAULTS = {
 function normalizeOptions(p = {}) {
   const o = Object.assign({}, DEFAULTS, p);
   o.layers = Object.assign({}, DEFAULTS.layers, p.layers || {});
+  if (p.layers && 'sequencer' in p.layers && !('pulsar' in p.layers)) o.layers.pulsar = p.layers.sequencer;   // the sequencer was renamed
+  delete o.layers.sequencer;
   for (const k in o.layers) o.layers[k] = clamp(+o.layers[k] || 0, 0, 2);
   o.seed = Math.floor(Math.abs(+o.seed || 0)) >>> 0;
   if (p.seconds !== undefined && p.seconds !== null && p.seconds !== '') o.minutes = +p.seconds / 60;   // length may be given in seconds instead
@@ -1021,24 +1023,46 @@ function shimmer(ctx, lvl) {
   addWinStereo(ctx, x, R, .2 * lvl, .8);
 }
 
-// sequencer: in some 8-bar phrases, a 16th-note arpeggio through the current chord, swelling in and out,
-// echoing a dotted 8th on the left and a quarter on the right
-function sequencer(ctx, lvl) {
-  const { g, mac, t } = ctx, r = ctx.rng(206), d = Math.round(.22 * SR); let on = 0;
-  const blip = (f, wave) => { const o = F(d); for (let j = 0; j < d; j++) { const ph = TAU * f * j / SR; o[j] = (wave === 'sq' ? Math.tanh(Math.sin(ph) * 3) * .5 : Math.sin(ph) + .25 * Math.sin(3 * ph)) * Math.exp(-j / SR * 9) * Math.min(1, j / 40); } return o; };
+// pulsar: a slow, regular radio pulse, heard as if received. Each pulse arrives dispersed: a quick fall from high onto a
+// note of the current chord, then a soft ring (or just a click). Each 8-bar phrase picks a period on the 16th grid (a quarter,
+// a half, a dotted 8th, 5 or 7 sixteenths, so some cycle against the bar), a shape (plain, with a fainter interpulse halfway,
+// or drifting step by step through the chord) and a register. Pulses twinkle in strength, sometimes vanish for a bar or two,
+// and very occasionally glitch into a brief run of 16ths. It drifts across the stereo field and echoes darkly, if at all.
+function pulsar(ctx, lvl) {
+  const { g, mac, t } = ctx, r = ctx.rng(206), s16 = g.beat / 4; let on = 0, nulls = 0, glitches = 0;
+  const pulse = (f, click, amp) => {
+    const n = Math.round((click ? .12 : r.uniform(.25, .6)) * SR), o = F(n), fall = r.uniform(.015, .06), hi = f * Math.pow(2, r.uniform(1.5, 3));
+    const dec = click ? r.uniform(25, 45) : r.uniform(6, 14), fm = r.random() < .4 ? r.uniform(.3, 1.2) : 0; let ph = 0;
+    for (let j = 0; j < n; j++) { const tt = j / SR, ff = tt < fall ? hi * Math.pow(f / hi, tt / fall) : f; ph += TAU * ff / SR; o[j] = Math.sin(ph + fm * Math.exp(-tt * 20) * Math.sin(2 * ph)) * Math.exp(-tt * dec) * Math.min(1, j / 30) * amp; }
+    return o;
+  };
   for (let b = ctx.b0; b < ctx.b1; b++) {
     if (b % 8 || r.random() >= .3 + .35 * mac.pulse(g.barAt(b))) continue;
-    const at = g.barAt(b), x = F(g.barAt(b + 11) - at), shape = r.choice(['up', 'updown', 'rand']), wave = r.random() < .5 ? 'sq' : 'sin', steps = 128;
-    for (let s = 0; s < steps; s++) {
-      if (r.random() < .12) continue;
-      const pool = ctx.tl.chordAt(b + Math.floor(s / 16)).chord.slice(0, 4).flatMap(semi => [t.hz(semi, 4), t.hz(semi, 8)]).sort((p, q) => p - q);
-      let k = s % pool.length; if (shape === 'updown') { const m = 2 * pool.length - 2; k = s % m; if (k >= pool.length) k = m - k; } if (shape === 'rand') k = r.int(0, pool.length);
-      place(x, Math.round((b * 16 + s) * g.beat / 4 * SR) - at, blip(pool[k], wave), .25 * Math.pow(Math.sin(Math.PI * s / steps), .7));
+    const at = g.barAt(b), x = F(g.barAt(b + 12) - at), steps = 128;
+    const period = r.choice([4, 4, 8, 3, 6, 5, 7, 2]), shape = r.choice(['click', 'tone', 'tone', 'inter', 'drift']), reg = r.choice([2, 4, 4, 8]);
+    const pos = s => Math.round((b * 16 + s) * s16 * SR) - at;
+    let s = r.int(0, period), idx = 0, nullTo = -1, glitchTo = -1;
+    while (s < steps) {
+      const chord = ctx.tl.chordAt(b + Math.floor(s / 16)).chord;
+      if (s > nullTo && r.random() < .03) { nullTo = s + 16 * r.int(1, 3); nulls++; }          // the pulse vanishes for a bar or two
+      if (glitchTo < s && r.random() < .012) { glitchTo = s + r.int(4, 9); glitches++; }       // a brief run of 16ths
+      if (s >= nullTo) {
+        if (shape === 'drift') { if (r.random() < .5) idx = (idx + 1) % chord.length; } else if (r.random() < .08) idx = r.int(0, chord.length);
+        const f = t.hz(chord[idx % chord.length], reg), env = Math.pow(Math.sin(Math.PI * s / steps), .6), tw = Math.min(2, Math.exp(r.normal(0, .45)));   // twinkle
+        place(x, pos(s), pulse(f, shape === 'click', .2 * env * tw));
+        if (shape === 'inter' && glitchTo < s) place(x, pos(s + Math.max(1, Math.floor(period / 2))), pulse(t.step(f, r.choice([-2, 2])), false, .07 * env * tw));
+      }
+      s += glitchTo > s ? 1 : period;
     }
-    lpIn(x, 3000);
-    addStereo(ctx, fbDelay(x, Math.round(.75 * g.beat * SR), .5, .4), fbDelay(x, Math.round(g.beat * SR), .45, .4), at, .45 * lvl, .6); on++;
+    // darker, slowly opening and closing; drifting across the field; dark short echoes, or none
+    const P = g.barAt(16);
+    sweep(x, 'lp', j => 1200 + 2000 * (.5 + .5 * Math.sin(TAU * (at + j) / P)), Math.SQRT1_2, 256, x, at); hpIn(x, 80);
+    const L = F(x.length), R = F(x.length), pp = r.uniform(0, TAU), P8 = g.barAt(8);
+    for (let j = 0; j < x.length; j++) { const p = .6 * Math.sin(TAU * (at + j) / P8 + pp); L[j] = x[j] * Math.cos((p + 1) * Math.PI / 4); R[j] = x[j] * Math.sin((p + 1) * Math.PI / 4); }
+    const fb = r.random() < .3 ? 0 : r.uniform(.25, .45), D = Math.round(r.choice([.75, 1, 1.5]) * g.beat * SR);
+    addStereo(ctx, fb ? fbDelay(L, D, fb, .7) : L, fb ? fbDelay(R, Math.round(D * 1.5), fb * .8, .7) : R, at, .4 * lvl, .7); on++;
   }
-  ctx.events.sequencerPhrases = on;
+  ctx.events.pulsarPhrases = on; if (nulls) ctx.events.pulsarNulls = nulls; if (glitches) ctx.events.pulsarGlitches = glitches;
 }
 
 // transmissions: a two-note chime then a garbled PA voice; quindar beeps either side of a stray voice;
@@ -1153,7 +1177,7 @@ function tape(ctx, a, L, R) {
   ctx.events.tapeDropouts = drops; ctx.events.tapeStutters = stutters;
 }
 
-const LAYER_FN = { heart, drone, pad, bed, crackle, am: amNoise, broadcast, stretch, weather, shimmer, sequencer, transmissions };
+const LAYER_FN = { heart, drone, pad, bed, crackle, am: amNoise, broadcast, stretch, weather, shimmer, pulsar, transmissions };
 
 // =====================================================================
 //  RENDER: a fixed-length piece is the first N bars of the stream, faded out and normalised
@@ -1237,6 +1261,8 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('smooth-jaz
                 set(v) { try { localStorage.setItem('smooth-jazz', JSON.stringify(v)); } catch (e) {} } };
 const saved = store.get() || {};
 const S = Object.assign({}, D, saved, { layers: Object.assign({}, D.layers, saved.layers || {}), on: Object.assign({}, Object.fromEntries(SJ.LAYERS.map(l => [l.id, l.def > 0])), saved.on || {}) });
+for (const k of ['on', 'layers']) if (saved[k] && 'sequencer' in saved[k] && !('pulsar' in saved[k])) S[k].pulsar = saved[k].sequencer;   // the sequencer became the pulsar
+delete S.on.sequencer; delete S.layers.sequencer;
 for (const l of SJ.LAYERS) if (!(S.layers[l.id] > 0)) S.layers[l.id] = 1;
 if (!(S.seconds > 0)) S.seconds = Math.round((saved.minutes || D.minutes) * 60);   // older saved settings kept minutes
 delete S.minutes;     // level remembered separately from on/off
@@ -1319,7 +1345,7 @@ $('render').onclick = () => {
       $('result').style.display = 'block';
       $('msg').textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(1)} s.`;
       const mins = Math.floor(i.seconds / 60), secs = Math.round(i.seconds % 60);
-      const LBL = { heartbeats: 'heartbeats', crackle: 'crackle spells', dialSweeps: 'dial sweeps', staticCrashes: 'static crashes', broadcastPhrases: 'broadcast phrases', stretchedPhrases: 'stretched phrases', sequencerPhrases: 'sequencer phrases', tapeDropouts: 'tape dropouts', tapeStutters: 'tape stutters', weather: 'weather', transmissions: 'transmissions', carriers: 'carriers', static: 'static' };
+      const LBL = { heartbeats: 'heartbeats', crackle: 'crackle spells', dialSweeps: 'dial sweeps', staticCrashes: 'static crashes', broadcastPhrases: 'broadcast phrases', stretchedPhrases: 'stretched phrases', pulsarPhrases: 'pulsar phrases', pulsarNulls: 'pulsar nulls', pulsarGlitches: 'pulsar glitches', tapeDropouts: 'tape dropouts', tapeStutters: 'tape stutters', weather: 'weather', transmissions: 'transmissions', carriers: 'carriers', static: 'static' };
       const ev = Object.entries(i.events).filter(([k, v]) => typeof v === 'object' ? Object.keys(v).length : v > 0).map(([k, v]) => typeof v === 'object' ? `${LBL[k] || k}: ${Object.entries(v).map(([a, b]) => b + ' ' + a).join(', ')}` : `${v} ${LBL[k] || k}`).join(' · ');
       $('info').textContent = `${i.key} · ${i.bpm} BPM · ${i.bars} bars · ${mins}:${String(secs).padStart(2, '0')} · chords: ${i.chords.map(c => `${c.chord} at bar ${c.bar + 1}`).join(', ')}\n${ev}`;
       worker.terminate(); worker = null;

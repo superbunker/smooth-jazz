@@ -28,7 +28,7 @@ function onsets(x, sr) {
   for (let k = 15; k < e.length; k++) { let m = 0; for (let j = k - 15; j < k - 5; j++) m += e[j]; m /= 10; if (e[k] > floor && e[k] > 50 * (m + 1e-12) && (!on.length || k * hop - on[on.length - 1] > .05 * sr)) on.push(k * hop); }
   return on;
 }
-for (const [layer, opt] of [['heart', {}], ['sequencer', { pulse: 1 }], ['transmissions', { wet: 1 }], ['am', { wet: 1 }], ['weather', { wet: 1 }]]) {
+for (const [layer, opt] of [['heart', {}], ['pulsar', { pulse: 1 }], ['transmissions', { wet: 1 }], ['am', { wet: 1 }], ['weather', { wet: 1 }]]) {
   const bpm = 140, r = SJ.render({ seed: 11, minutes: 3, bpm, reverb: 0, _raw: true, layers: only(layer), ...opt }), s16 = 60 / bpm / 4 * r.sr;
   const mono = r.L.map((v, i) => v + r.R[i]), on = onsets(mono, r.sr);
   const near = on.filter(i => { const d = i % s16; return Math.min(d, s16 - d) / r.sr < .008; }).length;
@@ -48,7 +48,7 @@ function spectrumPeaks(x, sr, n = 1 << 17) {
   return pk.sort((a, b) => b[0] - a[0]).slice(0, 40).map(p => p[1]);
 }
 for (const [key, scale, set] of [['A', 'major', [9, 11, 1, 2, 4, 6, 8]], ['D', 'minor', [2, 4, 5, 7, 9, 10, 0]]]) {
-  const r = SJ.render({ seed: 5, minutes: 1.5, key, scale, wet: 1, pulse: 1, reverb: 0, _raw: true, layers: only('drone', 'pad', 'shimmer', 'sequencer', 'weather', 'am', 'transmissions') });
+  const r = SJ.render({ seed: 5, minutes: 1.5, key, scale, wet: 1, pulse: 1, reverb: 0, _raw: true, layers: only('drone', 'pad', 'shimmer', 'pulsar', 'weather', 'am', 'transmissions') });
   const peaks = spectrumPeaks(r.L.map((v, i) => v + r.R[i]), r.sr);
   const inKey = peaks.filter(f => { const m = 69 + 12 * Math.log2(f / 440), n = Math.round(m); return Math.abs(m - n) < .3 && set.includes(((n % 12) + 12) % 12); });
   check(inKey.length / peaks.length > .85, `${key} ${scale}: ${inKey.length}/${peaks.length} strongest peaks are notes of the scale (within 30 cents)`);
