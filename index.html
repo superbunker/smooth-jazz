@@ -36,6 +36,8 @@
   .primary:disabled { opacity: .5; cursor: default; }
   .primary.playing { background: var(--accent2); }
   .status { color: var(--dim); font-size: 13px; }
+  .len { color: var(--dim); font-size: 13px; margin-right: -6px; }
+  #seconds { width: 80px; }
   .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   #msg { color: var(--dim); min-height: 1.4em; margin-top: 8px; font-size: 13px; }
@@ -55,7 +57,6 @@
     <h2>Piece</h2>
     <div class="fields">
       <div><label for="seed">Seed</label><div class="seed"><input id="seed" type="number" min="0" step="1"><button id="dice" title="Random seed">Random</button></div></div>
-      <div><label for="minutes">Minutes</label><input id="minutes" type="number" min="0.1" max="12" step="0.5"></div>
       <div><label for="bpm">BPM</label><input id="bpm" type="number" min="60" max="180" step="1"></div>
       <div><label for="key">Key</label><select id="key"></select></div>
       <div><label for="scale">Scale</label><select id="scale"><option value="major">major</option><option value="minor">minor</option></select></div>
@@ -85,7 +86,8 @@
 
   <section>
     <h2>Render</h2>
-    <div class="go"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
+    <div class="go"><label class="len" for="seconds">Seconds</label><input id="seconds" type="number" min="5" max="720" step="1"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
+    <p class="hint" style="margin:6px 0 0">Rounded to whole 4-bar steps (about 7 s at 140 BPM), up to 12 minutes.</p>
     <div id="msg"></div>
     <div id="result">
       <audio id="player" controls></audio>
@@ -327,6 +329,7 @@ function normalizeOptions(p = {}) {
   o.layers = Object.assign({}, DEFAULTS.layers, p.layers || {});
   for (const k in o.layers) o.layers[k] = clamp(+o.layers[k] || 0, 0, 2);
   o.seed = Math.floor(Math.abs(+o.seed || 0)) >>> 0;
+  if (p.seconds !== undefined && p.seconds !== null && p.seconds !== '') o.minutes = +p.seconds / 60;   // length may be given in seconds instead
   o.minutes = clamp(+o.minutes || DEFAULTS.minutes, .1, 12);
   o.bpm = clamp(+o.bpm || DEFAULTS.bpm, 40, 220);
   if (o.key === null || o.key === undefined || o.key === '' || o.key === 'seed') o.key = null;
@@ -1104,14 +1107,16 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('smooth-jaz
                 set(v) { try { localStorage.setItem('smooth-jazz', JSON.stringify(v)); } catch (e) {} } };
 const saved = store.get() || {};
 const S = Object.assign({}, D, saved, { layers: Object.assign({}, D.layers, saved.layers || {}), on: Object.assign({}, Object.fromEntries(SJ.LAYERS.map(l => [l.id, l.def > 0])), saved.on || {}) });
-for (const l of SJ.LAYERS) if (!(S.layers[l.id] > 0)) S.layers[l.id] = 1;     // level remembered separately from on/off
+for (const l of SJ.LAYERS) if (!(S.layers[l.id] > 0)) S.layers[l.id] = 1;
+if (!(S.seconds > 0)) S.seconds = Math.round((saved.minutes || D.minutes) * 60);   // older saved settings kept minutes
+delete S.minutes;     // level remembered separately from on/off
 
 // piece fields
 $('key').innerHTML = '<option value="seed">from the seed</option>' + KEYS.map(k => `<option>${k}</option>`).join('');
-$('seed').value = S.seed; $('minutes').value = S.minutes; $('bpm').value = S.bpm; $('key').value = S.key === null ? 'seed' : S.key; $('scale').value = S.scale;
+$('seed').value = S.seed; $('seconds').value = S.seconds; $('bpm').value = S.bpm; $('key').value = S.key === null ? 'seed' : S.key; $('scale').value = S.scale;
 $('dice').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); changed('piece'); };
 for (const id of ['seed', 'bpm', 'key', 'scale']) $(id).onchange = () => changed('piece');
-$('minutes').onchange = save;
+$('seconds').onchange = save;
 
 function slider(parent, label, key, min, max, step, fmt = v => (+v).toFixed(2)) {
   const row = document.createElement('div'); row.className = 'row';
@@ -1140,7 +1145,7 @@ for (const l of SJ.LAYERS) {
 }
 
 function read() {
-  S.seed = Math.max(0, Math.floor(+$('seed').value || 0)); S.minutes = +$('minutes').value || D.minutes; S.bpm = +$('bpm').value || D.bpm;
+  S.seed = Math.max(0, Math.floor(+$('seed').value || 0)); S.seconds = Math.min(720, Math.max(5, Math.round(+$('seconds').value || 120))); S.bpm = +$('bpm').value || D.bpm;
   S.key = $('key').value === 'seed' ? null : $('key').value; S.scale = $('scale').value;
 }
 function save() { read(); store.set(S); }
@@ -1148,7 +1153,7 @@ function save() { read(); store.set(S); }
 function changed(kind) { save(); if (!playing) return; if (kind === 'piece') { stopStream(); startStream(); } else sw.postMessage({ cmd: 'stream-set', options: options() }); }
 function options() {
   read();
-  return { seed: S.seed, minutes: S.minutes, bpm: S.bpm, key: S.key, scale: S.scale, mood: S.mood, wet: S.wet, pulse: S.pulse, reverb: S.reverb, width: S.width,
+  return { seed: S.seed, seconds: S.seconds, bpm: S.bpm, key: S.key, scale: S.scale, mood: S.mood, wet: S.wet, pulse: S.pulse, reverb: S.reverb, width: S.width,
            layers: Object.fromEntries(SJ.LAYERS.map(l => [l.id, S.on[l.id] ? S.layers[l.id] : 0])) };
 }
 

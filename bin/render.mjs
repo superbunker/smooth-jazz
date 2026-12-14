@@ -1,5 +1,5 @@
 // Render a WAV from the command line.
-//   node bin/render.mjs --seed 7 --minutes 3 --bpm 140 --key D --scale minor --out out/
+//   node bin/render.mjs --seed 7 --seconds 180 --bpm 140 --key D --scale minor --out out/   (or --minutes 3)
 //   node bin/render.mjs --layers heart=1,drone=1,am=1.5,broadcast=1,tape=0.6
 //   node bin/render.mjs --all            (every layer at level 1)
 import { createRequire } from 'node:module';

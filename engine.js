@@ -226,6 +226,7 @@ function normalizeOptions(p = {}) {
   o.layers = Object.assign({}, DEFAULTS.layers, p.layers || {});
   for (const k in o.layers) o.layers[k] = clamp(+o.layers[k] || 0, 0, 2);
   o.seed = Math.floor(Math.abs(+o.seed || 0)) >>> 0;
+  if (p.seconds !== undefined && p.seconds !== null && p.seconds !== '') o.minutes = +p.seconds / 60;   // length may be given in seconds instead
   o.minutes = clamp(+o.minutes || DEFAULTS.minutes, .1, 12);
   o.bpm = clamp(+o.bpm || DEFAULTS.bpm, 40, 220);
   if (o.key === null || o.key === undefined || o.key === '' || o.key === 'seed') o.key = null;

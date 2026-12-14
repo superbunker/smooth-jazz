@@ -19,7 +19,7 @@ Settings are remembered in that browser.
 
 From the terminal (Node 18 or newer):
 
-    node bin/render.mjs --seed 7 --minutes 6 --bpm 140 --key D --scale minor --out renders/
+    node bin/render.mjs --seed 7 --seconds 360 --bpm 140 --key D --scale minor --out renders/
     node bin/render.mjs --layers heart=1,drone=1,am=1.5,broadcast=1,tape=0.6
     node bin/render.mjs --all          # every layer at level 1
 
@@ -28,7 +28,7 @@ From the terminal (Node 18 or newer):
 | | |
 |---|---|
 | **seed** | everything follows from it. The same seed and settings always give the same piece. |
-| **minutes** | rounded to a whole number of 4-bar phrases (up to 12) |
+| **seconds** | length of a render (in the Render box), rounded to whole 4-bar steps, up to 12 minutes |
 | **BPM** | the grid. Default 140. |
 | **key, scale** | major or minor; "from the seed" lets the seed pick the key |
 | **mood** | serene to ominous: the drone darkens and grits up, the pad recedes |
