@@ -43,12 +43,14 @@
   .hud .h1.idle { color: var(--dim); font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   .hud .h1 .sep { color: var(--dim); margin: 0 6px; }
   .hud .h2 { color: var(--accent2); overflow-wrap: anywhere; }
-  .hud .h3 { display: flex; align-items: center; gap: 8px; color: var(--dim); margin-top: 2px; flex-wrap: wrap; }
-  .hud .h3 b { color: var(--text); font-weight: 500; }
-  .hud .h3[hidden] { display: none; }
-  .meter { width: 70px; height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin-right: 10px; }
-  .meter i { display: block; height: 100%; width: 0; background: var(--accent); }
-  #mchg { background: var(--accent2); }
+  .hud { position: relative; padding-right: 26px; }
+  .pips { display: inline-flex; gap: 3px; vertical-align: middle; margin: 0 6px 0 8px; }
+  .pips i { width: 6px; height: 6px; border-radius: 1px; background: var(--accent2); opacity: .55; }
+  .pips i:first-child { opacity: 1; }
+  .pips i.beat { background: var(--text); }
+  .led { position: absolute; top: 9px; right: 10px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); opacity: 0; transition: opacity .4s, background .2s, box-shadow .2s; }
+  .led.busy { background: var(--accent); }
+  .led.flash { opacity: 1 !important; box-shadow: 0 0 6px var(--accent2); transition: none; }
   #seconds { width: 80px; }
   .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
@@ -70,13 +72,23 @@
     <div class="streambox">
       <button id="stream" class="primary">Play</button>
       <div class="hud" id="hud">
-        <div class="h1 idle" id="hpos">Plays forever, 4 bars at a time. Edits are heard a few bars later.</div>
+        <span class="led" id="led" title="rendering ahead"></span>
+        <div class="h1 idle" id="hpos">Plays forever, 4 bars at a time. Edits are heard at the bar the countdown points to.</div>
         <div class="h2" id="hplay"></div>
-        <div class="h3" id="hmeters" hidden>
-          <span>ready <b id="hready">0</b> s</span><span class="meter"><i id="mready"></i></span>
-          <span>changes at bar <b id="hchg">–</b></span><span class="meter"><i id="mchg"></i></span>
-        </div>
       </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Render</h2>
+    <div class="go"><label class="len" for="seconds">Seconds</label><input id="seconds" type="number" min="5" max="720" step="1"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
+    <p class="hint" style="margin:6px 0 0">Rounded to whole 4-bar steps (about 7 s at 140 BPM), up to 12 minutes.</p>
+    <div id="msg"></div>
+    <div id="result">
+      <audio id="player" controls></audio>
+      <a id="save" class="save" download>Save WAV</a>
+      <button id="savezip" style="display:none">Save WAV (zip)</button>
+      <div id="info"></div>
     </div>
   </section>
 
@@ -99,19 +111,6 @@
   <section>
     <h2>Space</h2>
     <div id="space"></div>
-  </section>
-
-  <section>
-    <h2>Render</h2>
-    <div class="go"><label class="len" for="seconds">Seconds</label><input id="seconds" type="number" min="5" max="720" step="1"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
-    <p class="hint" style="margin:6px 0 0">Rounded to whole 4-bar steps (about 7 s at 140 BPM), up to 12 minutes.</p>
-    <div id="msg"></div>
-    <div id="result">
-      <audio id="player" controls></audio>
-      <a id="save" class="save" download>Save WAV</a>
-      <button id="savezip" style="display:none">Save WAV (zip)</button>
-      <div id="info"></div>
-    </div>
   </section>
 
   <section>
@@ -1227,12 +1226,12 @@ function startStream() {
   sw.onmessage = e => {
     const m = e.data;
     if (m.type === 'stream-info') sinfo = m.info;
-    if (m.type === 'chunk') { pending--; schedule(m); fill(); }
+    if (m.type === 'chunk') { pending--; schedule(m); fill(); const led = $('led'); led.classList.add('flash'); setTimeout(() => led.classList.remove('flash'), 90); }
     if (m.type === 'error') { console.error(m.message); stopStream(); hud('Error: ' + m.message.split('\n')[0].replace(/[&<>]/g, ''), true); }
   };
   sw.postMessage({ cmd: 'stream-start', options: options() });
   fill();
-  timer = setInterval(tick, 100);
+  timer = setInterval(tick, 50);
 }
 function stopStream() {
   playing = false; clearInterval(timer);
@@ -1256,7 +1255,7 @@ function schedule(m) {
   nextAt += n / 44100;
 }
 const SHORT = { heart: 'heart', drone: 'drone', pad: 'pad', bed: 'bed', crackle: 'crackle', am: 'AM', broadcast: 'broadcast', stretch: 'stretch', weather: 'weather', shimmer: 'shimmer', sequencer: 'seq', transmissions: 'trans', tape: 'tape' };
-function hud(pos, idle = false) { $('hpos').innerHTML = pos; $('hpos').classList.toggle('idle', idle); $('hmeters').hidden = idle; if (idle) $('hplay').textContent = ''; }
+function hud(pos, idle = false) { $('hpos').innerHTML = pos; $('hpos').classList.toggle('idle', idle); if (idle) { $('hplay').textContent = ''; $('led').style.opacity = 0; } }
 function tick() {
   if (!playing || !ac) return;
   fill();
@@ -1267,10 +1266,12 @@ function tick() {
   // a chunk already being made was asked for before this moment's edits, so they land after it
   const chgBar = last.bar0 + last.bars * (1 + pending) + 1, chgIn = ready + pending * chunkSec;
   const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
-  hud(`bar ${bar}<span class="sep">·</span>${esc(cur.chord)}<span class="sep">·</span>${esc(sinfo ? sinfo.key : '')}<span class="sep">·</span>${sinfo ? sinfo.bpm + ' bpm' : ''}`);
+  // bar-by-bar countdown to where edits land: one pip per bar to go; the front pip blinks on each beat
+  const inBar = (now - cur.start) / chunkSec * cur.bars % 1, onBeat = (inBar * 4) % 1 < .25, pips = Math.max(1, chgBar - bar);
+  const pipHtml = `<span class="pips" title="edits are heard from bar ${chgBar}">${Array.from({ length: pips }, (_, k) => `<i${k === 0 && onBeat ? ' class="beat"' : ''}></i>`).join('')}</span>`;
+  hud(`bar ${bar}${pipHtml}${chgBar}<span class="sep">·</span>${esc(cur.chord)}<span class="sep">·</span>${esc(sinfo ? sinfo.key : '')}<span class="sep">·</span>${sinfo ? sinfo.bpm + ' bpm' : ''}`);
   $('hplay').textContent = cur.layers.map(l => SHORT[l] || l).join(' · ');
-  $('hready').textContent = Math.round(ready); $('mready').style.width = Math.min(100, ready / (AHEAD * chunkSec) * 100) + '%';
-  $('hchg').textContent = chgBar; $('mchg').style.width = Math.min(100, chgIn / ((AHEAD + 1) * chunkSec) * 100) + '%';
+  const led = $('led'); led.style.opacity = (.2 + .6 * Math.min(1, ready / (AHEAD * chunkSec))).toFixed(2); led.classList.toggle('busy', pending > 0);
 }
 
 // ---------- saving from an artifact: the WAV inside a zip (stored, not compressed), through the downloads capability ----------
