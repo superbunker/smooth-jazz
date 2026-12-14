@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>smooth-jazz</title>
-<meta name="claude:search" content="A generative drone machine that renders long ambient pieces in the browser: heartbeat, drone, pads, AM and shortwave radio noise, space weather and transmissions, all tuned to one key and locked to a tempo grid. Set seed, length, BPM, key and layer levels, then render and listen. Dark panel of sliders and checkboxes with an audio player.">
+<meta name="claude:search" content="A generative drone machine that plays an endless ambient stream or renders long pieces in the browser: heartbeat, drone, pads, AM and shortwave radio noise, space weather and transmissions, all tuned to one key and locked to a tempo grid. Set seed, BPM, key and layer levels, press play and adjust it live, or render a fixed length and save it. Dark panel of sliders and checkboxes with an audio player.">
 <style>
   :root { color-scheme: dark; --bg: #14161a; --panel: #1c1f25; --line: #2b2f37; --text: #e4e1da; --dim: #8b8f98; --accent: #d9a45b; --accent2: #7fb0a8; }
   * { box-sizing: border-box; }
@@ -32,8 +32,10 @@
   .group { color: var(--accent2); font-size: 12px; margin: 12px 0 2px; }
   .group:first-child { margin-top: 0; }
   .go { display: flex; align-items: center; gap: 14px; }
-  #render { background: var(--accent); color: #1b1407; border: 0; font-weight: 600; padding: 10px 22px; border-radius: 8px; }
-  #render:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); color: #1b1407; border: 0; font-weight: 600; padding: 10px 22px; border-radius: 8px; min-width: 96px; }
+  .primary:disabled { opacity: .5; cursor: default; }
+  .primary.playing { background: var(--accent2); }
+  .status { color: var(--dim); font-size: 13px; }
   .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   #msg { color: var(--dim); min-height: 1.4em; margin-top: 8px; font-size: 13px; }
@@ -77,11 +79,18 @@
   </section>
 
   <section>
-    <div class="go"><button id="render">Render</button><div class="bar"><div id="prog"></div></div></div>
+    <h2>Stream</h2>
+    <div class="go"><button id="stream" class="primary">Play</button><span id="smsg" class="status">Plays forever, made 4 bars at a time. Changes to drift, layers and space are heard from the next unrendered 4 bars; changing seed, BPM, key or scale starts it again.</span></div>
+  </section>
+
+  <section>
+    <h2>Render</h2>
+    <div class="go"><button id="render" class="primary">Render</button><div class="bar"><div id="prog"></div></div></div>
     <div id="msg"></div>
     <div id="result">
       <audio id="player" controls></audio>
       <a id="save" class="save" download>Save WAV</a>
+      <button id="savezip" style="display:none">Save WAV (zip)</button>
       <div id="info"></div>
     </div>
   </section>
@@ -1100,14 +1109,15 @@ for (const l of SJ.LAYERS) if (!(S.layers[l.id] > 0)) S.layers[l.id] = 1;     //
 // piece fields
 $('key').innerHTML = '<option value="seed">from the seed</option>' + KEYS.map(k => `<option>${k}</option>`).join('');
 $('seed').value = S.seed; $('minutes').value = S.minutes; $('bpm').value = S.bpm; $('key').value = S.key === null ? 'seed' : S.key; $('scale').value = S.scale;
-$('dice').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); save(); };
-for (const id of ['seed', 'minutes', 'bpm', 'key', 'scale']) $(id).onchange = save;
+$('dice').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); changed('piece'); };
+for (const id of ['seed', 'bpm', 'key', 'scale']) $(id).onchange = () => changed('piece');
+$('minutes').onchange = save;
 
 function slider(parent, label, key, min, max, step, fmt = v => (+v).toFixed(2)) {
   const row = document.createElement('div'); row.className = 'row';
   row.innerHTML = `<label>${label}</label><input type="range" min="${min}" max="${max}" step="${step}" value="${S[key]}"><span class="val">${fmt(S[key])}</span>`;
   const [inp, val] = [row.querySelector('input'), row.querySelector('.val')];
-  inp.oninput = () => { S[key] = +inp.value; val.textContent = fmt(inp.value); }; inp.onchange = save;
+  inp.oninput = () => { S[key] = +inp.value; val.textContent = fmt(inp.value); }; inp.onchange = () => changed('live');
   parent.appendChild(row);
 }
 slider($('drift'), 'mood', 'mood', 0, 1, .01); $('drift').lastChild.title = 'serene … ominous';
@@ -1124,8 +1134,8 @@ for (const l of SJ.LAYERS) {
   const row = document.createElement('div'); row.className = 'layer' + (S.on[l.id] ? '' : ' off');
   row.innerHTML = `<input type="checkbox" ${S.on[l.id] ? 'checked' : ''}><span class="name">${l.name}</span><input type="range" min="0.05" max="2" step="0.05" value="${S.layers[l.id]}"><span class="val">${(+S.layers[l.id]).toFixed(2)}</span><span class="desc">${l.desc}</span>`;
   const [cb, rg, val] = [row.querySelector('input[type=checkbox]'), row.querySelector('input[type=range]'), row.querySelector('.val')];
-  cb.onchange = () => { S.on[l.id] = cb.checked; row.classList.toggle('off', !cb.checked); save(); };
-  rg.oninput = () => { S.layers[l.id] = +rg.value; val.textContent = (+rg.value).toFixed(2); }; rg.onchange = save;
+  cb.onchange = () => { S.on[l.id] = cb.checked; row.classList.toggle('off', !cb.checked); changed('live'); };
+  rg.oninput = () => { S.layers[l.id] = +rg.value; val.textContent = (+rg.value).toFixed(2); }; rg.onchange = () => changed('live');
   $('layers').appendChild(row);
 }
 
@@ -1134,6 +1144,8 @@ function read() {
   S.key = $('key').value === 'seed' ? null : $('key').value; S.scale = $('scale').value;
 }
 function save() { read(); store.set(S); }
+// a change to seed, BPM, key or scale restarts a playing stream; anything else is sent to it live
+function changed(kind) { save(); if (!playing) return; if (kind === 'piece') { stopStream(); startStream(); } else sw.postMessage({ cmd: 'stream-set', options: options() }); }
 function options() {
   read();
   return { seed: S.seed, minutes: S.minutes, bpm: S.bpm, key: S.key, scale: S.scale, mood: S.mood, wet: S.wet, pulse: S.pulse, reverb: S.reverb, width: S.width,
@@ -1141,7 +1153,8 @@ function options() {
 }
 
 // render in a worker made from the inlined engine
-let worker = null, url = null;
+let worker = null, url = null, lastWav = null, lastName = '';
+const FRAMED = window.top !== window;
 $('render').onclick = () => {
   save();
   if (worker) worker.terminate();
@@ -1157,17 +1170,89 @@ $('render').onclick = () => {
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(new Blob([m.wav], { type: 'audio/wav' }));
       const i = m.info, name = `smooth-jazz_${i.seed}_${i.bpm}bpm_${i.key.replace(' ', '-').replace('#', 'sharp')}.wav`;
-      $('player').src = url; $('save').href = url; if (window.top !== window) $('save').style.display = 'none';   // framed pages (artifacts) can't start downloads $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
+      $('player').src = url; $('save').href = url; lastWav = m.wav; lastName = name;
+      $('save').style.display = FRAMED ? 'none' : ''; $('savezip').style.display = FRAMED ? '' : 'none';   // a framed page (an artifact) saves through the downloads capability, as a zip $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
       $('result').style.display = 'block';
       $('msg').textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(1)} s.`;
       const mins = Math.floor(i.seconds / 60), secs = Math.round(i.seconds % 60);
       const LBL = { heartbeats: 'heartbeats', crackle: 'crackle spells', dialSweeps: 'dial sweeps', staticCrashes: 'static crashes', broadcastPhrases: 'broadcast phrases', stretchedPhrases: 'stretched phrases', sequencerPhrases: 'sequencer phrases', tapeDropouts: 'tape dropouts', tapeStutters: 'tape stutters', weather: 'weather', transmissions: 'transmissions' };
       const ev = Object.entries(i.events).map(([k, v]) => typeof v === 'object' ? `${LBL[k] || k}: ${Object.entries(v).map(([a, b]) => b + ' ' + a).join(', ') || 'none'}` : `${v} ${LBL[k] || k}`).join(' · ');
-      $('info').textContent = `${i.key} · ${i.bpm} BPM · ${i.bars} bars · ${mins}:${String(secs).padStart(2, '0')} · chord changes at bars ${i.chords.map(c => c.bar).join(', ')}\n${ev}`;
+      $('info').textContent = `${i.key} · ${i.bpm} BPM · ${i.bars} bars · ${mins}:${String(secs).padStart(2, '0')} · chords: ${i.chords.map(c => `${c.chord} at bar ${c.bar + 1}`).join(', ')}\n${ev}`;
       worker.terminate(); worker = null;
     }
   };
   worker.postMessage({ cmd: 'render', options: opts });
+};
+
+// ---------- stream: the worker makes 4 bars at a time; Web Audio plays them back to back ----------
+const AHEAD = 2;                       // chunks rendered ahead of what is playing: fewer means live changes arrive sooner
+let ac = null, sw = null, playing = false, nextAt = 0, queue = [], pending = 0, timer = null, sinfo = null;
+$('stream').onclick = () => playing ? stopStream() : startStream();
+function startStream() {
+  save();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { ac = new AC({ sampleRate: 44100 }); } catch (e) { ac = new AC(); }
+  ac.resume();
+  sw = new Worker(URL.createObjectURL(new Blob([SRC], { type: 'text/javascript' })));
+  playing = true; queue = []; pending = 0; nextAt = 0;
+  $('stream').textContent = 'Stop'; $('stream').classList.add('playing'); $('smsg').textContent = 'rendering the first bars…';
+  sw.onmessage = e => {
+    const m = e.data;
+    if (m.type === 'stream-info') sinfo = m.info;
+    if (m.type === 'chunk') { pending--; schedule(m); fill(); }
+    if (m.type === 'error') { console.error(m.message); stopStream(); $('smsg').textContent = 'Error: ' + m.message.split('\n')[0]; }
+  };
+  sw.postMessage({ cmd: 'stream-start', options: options() });
+  fill();
+  timer = setInterval(tick, 250);
+}
+function stopStream() {
+  playing = false; clearInterval(timer);
+  for (const c of queue) try { c.src.stop(); } catch (e) {}
+  queue = []; if (sw) sw.terminate(); sw = null; if (ac) ac.close(); ac = null;
+  $('stream').textContent = 'Play'; $('stream').classList.remove('playing'); $('smsg').textContent = 'Stopped.';
+}
+function fill() {
+  if (!playing) return;
+  const now = ac.currentTime; queue = queue.filter(c => c.end > now);
+  while (queue.length + pending < AHEAD) { sw.postMessage({ cmd: 'stream-next' }); pending++; }
+}
+function schedule(m) {
+  if (!playing) return;
+  const n = m.L.length, buf = ac.createBuffer(2, n, 44100);
+  buf.getChannelData(0).set(m.L); buf.getChannelData(1).set(m.R);
+  const now = ac.currentTime;
+  if (!nextAt || nextAt < now + .02) nextAt = Math.ceil((now + .1) * ac.sampleRate) / ac.sampleRate;   // first chunk, or we fell behind
+  const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination); src.start(nextAt);
+  queue.push({ start: nextAt, end: nextAt + n / 44100, bar0: m.bar0, bars: m.bars, chord: m.chord, layers: m.layers, src });
+  nextAt += n / 44100;
+}
+function tick() {
+  if (!playing || !ac) return;
+  const now = ac.currentTime, cur = queue.find(c => c.start <= now && now < c.end), last = queue[queue.length - 1];
+  fill();
+  if (!cur) { if (!queue.length) $('smsg').textContent = 'rendering the first bars…'; return; }
+  const bar = cur.bar0 + Math.floor((now - cur.start) / (cur.end - cur.start) * cur.bars) + 1;
+  $('smsg').textContent = `bar ${bar} · ${sinfo ? sinfo.key + ' · ' : ''}${cur.chord} · ${cur.layers.join(', ')}  —  ${Math.round(last.end - now)} s ready ahead; changes start at bar ${last.bar0 + last.bars + 1}`;
+}
+
+// ---------- saving from an artifact: the WAV inside a zip (stored, not compressed), through the downloads capability ----------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function zipOne(name, bytes) {
+  let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); c = (c ^ 0xFFFFFFFF) >>> 0;
+  const nm = new TextEncoder().encode(name), L = new DataView(new ArrayBuffer(30)), C = new DataView(new ArrayBuffer(46)), E = new DataView(new ArrayBuffer(22)), sz = bytes.length;
+  L.setUint32(0, 0x04034b50, true); L.setUint16(4, 20, true); L.setUint16(12, 0x21, true); L.setUint32(14, c, true); L.setUint32(18, sz, true); L.setUint32(22, sz, true); L.setUint16(26, nm.length, true);
+  C.setUint32(0, 0x02014b50, true); C.setUint16(4, 20, true); C.setUint16(6, 20, true); C.setUint16(14, 0x21, true); C.setUint32(16, c, true); C.setUint32(20, sz, true); C.setUint32(24, sz, true); C.setUint16(28, nm.length, true);
+  E.setUint32(0, 0x06054b50, true); E.setUint16(8, 1, true); E.setUint16(10, 1, true); E.setUint32(12, 46 + nm.length, true); E.setUint32(16, 30 + nm.length + sz, true);
+  return new Blob([L, nm, bytes, C, nm, E]);
+}
+$('savezip').onclick = async () => {
+  if (!lastWav) return;
+  $('msg').textContent = 'Preparing the zip…';
+  let dl = null; try { dl = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) { dl = null; }
+  if (!dl) { $('msg').textContent = 'Saving isn\'t available in this view. Open the page in claude.ai on a computer, or use the local copy.'; return; }
+  try { await dl.save({ filename: lastName.replace(/\.wav$/, '.zip'), data: zipOne(lastName, new Uint8Array(lastWav)) }); $('msg').textContent = 'Saved.'; }
+  catch (e) { const code = e && e.code; $('msg').textContent = code === 'declined' ? 'Save cancelled.' : code === 'rate_limited' ? 'A save is already waiting for you to confirm.' : 'Could not save' + (code ? ' (' + code + ')' : '') + '.'; }
 };
 </script>
 </body>

@@ -10,7 +10,12 @@ It grew from `audio-blebbing/blebbing_sound.py` (now in [`python/`](python/)) an
 ## Use it
 
 Double-click **`index.html`**. It opens in your browser and needs no install or internet connection.
-Set the parameters, click **Render**, listen, then **Save WAV**. Settings are remembered in that browser.
+Settings are remembered in that browser.
+
+- **Play** streams an endless piece, made 4 bars at a time. Changes to drift, layers and space are heard from the
+  next 4 bars not yet made (about 5 to 8 bars after you make them). Changing seed, BPM, key or scale starts it again.
+- **Render** makes a fixed length (the first N bars of the same stream, faded out) to listen to and **Save WAV**.
+  In the artifact version, saving gives the WAV inside a zip.
 
 From the terminal (Node 18 or newer):
 
@@ -55,15 +60,15 @@ one on or off leaves the rest of the piece unchanged.
 | tape | wow, saturation, hiss, dropouts and stutters on the 16th grid |
 
 The station is made a clip at a time (about 16 bars), so the broadcast and stretched-station layers add the
-most render time. A 6-minute piece with every layer takes about 20 seconds.
+most render time. Streaming with every layer on takes about a tenth of real time on a laptop; a 6-minute render takes about 40 seconds.
 
 ## Files
 
 ```
 index.html        the app: open it in a browser (the engine is inlined into it)
-engine.js         the sound engine: one file, no dependencies; runs in a worker, in Node, or on a page
+engine.js         the sound engine: one file, no dependencies; an endless Stream (4 bars at a time) or render(); runs in a worker, in Node, or on a page
 bin/render.mjs    command-line WAV renderer
-test/test.mjs     checks determinism, layer independence, hits on the grid and pitches in the key (node test/test.mjs, ~15 s)
+test/test.mjs     checks determinism, layer independence, hits on the grid, pitches in the key, seamless chunks, live changes and speed (~1 min)
 tools/inline.mjs  after editing engine.js, run: node tools/inline.mjs   (copies it into index.html)
 python/           the original Python renderer and Tkinter window
 ```
