@@ -10,7 +10,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 28px 22px 60px; }
-  h1 { font-size: 20px; font-weight: 600; letter-spacing: .02em; margin: 0 0 2px; }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: .02em; margin: 0 0 18px; }
   .sub { color: var(--dim); margin: 0 0 22px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
   h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
@@ -84,13 +84,15 @@
   details.fold[open] > summary h2::before { transform: rotate(90deg); }
   details.fold > summary .sum { color: #6c7079; font: 11px ui-monospace, "SF Mono", Menlo, monospace; }
   details.fold[open] > summary .sum { visibility: hidden; }
+  .dots { display: inline-flex; gap: 4px; align-self: center; }
+  .dots i { width: 6px; height: 6px; border-radius: 50%; background: #3a3e47; }
+  .dots i.on { background: var(--accent2); box-shadow: 0 0 4px rgba(127, 176, 168, .6); }
   details.fold > .body { padding-bottom: 14px; }
 </style>
 </head>
 <body>
 <main>
   <h1>smooth-jazz</h1>
-  <p class="sub">A drone machine on a tempo grid. Everything is tuned to one key; slow things move in bars, hits land on beats.</p>
 
   <section>
     <div class="streambox">
@@ -131,11 +133,10 @@
   </details>
 
   <details class="fold">
-    <summary><h2>Layers</h2><span class="sum" id="sumLayers"></span></summary>
+    <summary><h2>Layers</h2><span class="sum dots" id="sumLayers"></span></summary>
     <div class="body"><div id="layers"></div></div>
   </details>
 
-  <p class="hint">Settings are remembered in this browser. Same seed and settings give the same piece.</p>
 </main>
 
 <!-- the engine, inlined by: node tools/inline.mjs   (do not edit inside this tag; edit engine.js) -->
@@ -1292,7 +1293,7 @@ for (const l of SJ.LAYERS) {
   const row = document.createElement('div'); row.className = 'layer' + (S.on[l.id] ? '' : ' off');
   row.innerHTML = `<button class="tog" role="switch" aria-checked="${!!S.on[l.id]}" aria-label="${l.name}"></button><span class="name" tabindex="0" data-tip="${l.desc}">${l.name}</span><input type="range" min="0.05" max="2" step="0.05" value="${S.layers[l.id]}" aria-label="${l.name} level"><span class="val">${(+S.layers[l.id]).toFixed(2)}</span>`;
   const [tg, rg, val] = [row.querySelector('.tog'), row.querySelector('input[type=range]'), row.querySelector('.val')];
-  tg.onclick = () => { S.on[l.id] = !S.on[l.id]; tg.setAttribute('aria-checked', S.on[l.id]); row.classList.toggle('off', !S.on[l.id]); changed('live'); };
+  tg.onclick = () => { S.on[l.id] = !S.on[l.id]; tg.setAttribute('aria-checked', S.on[l.id]); row.classList.toggle('off', !S.on[l.id]); changed('live'); sums(); };
   rg.oninput = () => { S.layers[l.id] = +rg.value; val.textContent = (+rg.value).toFixed(2); }; rg.onchange = () => changed('live');
   $('layers').appendChild(row);
 }
@@ -1305,7 +1306,7 @@ function read() {
 function sums() {
   const f = v => (+v).toFixed(2).replace(/^0/, '');
   $('sumDrift').textContent = `mood ${f(S.mood)} · wet ${f(S.wet)} · pulse ${f(S.pulse)} · reverb ${f(S.reverb)} · width ${f(S.width)}`;
-  const on = SJ.LAYERS.filter(l => S.on[l.id]); $('sumLayers').textContent = `${on.length} of ${SJ.LAYERS.length} on`;
+  $('sumLayers').innerHTML = SJ.LAYERS.map(l => `<i class="${S.on[l.id] ? 'on' : ''}" title="${l.name}"></i>`).join('');
 }
 function save() { read(); store.set(S); sums(); }
 // a change to seed, BPM, key or scale restarts a playing stream; anything else is sent to it live
