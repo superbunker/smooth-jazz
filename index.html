@@ -1199,23 +1199,49 @@ function render(opts, onProgress = () => {}) {
   return {
     sr: SR, L, R,
     info: {
-      version: VERSION, seed: o.seed, bpm: o.bpm, key: s.t.name, bars: nBars, seconds: N / SR,
+      version: VERSION, created: stamp(new Date()), seed: o.seed, bpm: o.bpm, key: s.t.name, bars: nBars, seconds: N / SR,
       chords: s.tl.sectionsIn(0, nBars).map(x => ({ bar: x.b0, bars: Math.min(x.b1, nBars) - x.b0, chord: CHORD_NAMES[s.t.scale][x.ci] })), layers: active, events, renderMs: Date.now() - t0,
+      // everything render() needs to make this piece again (the key is the one actually used, even if the seed picked it)
+      settings: { seed: o.seed, seconds: Math.round(N / SR * 1000) / 1000, bpm: o.bpm, key: NOTE_NAMES[s.t.key], scale: o.scale, mood: o.mood, wet: o.wet, pulse: o.pulse, reverb: o.reverb, width: o.width, masterDb: o.masterDb, layers: Object.assign({}, o.layers) },
     },
   };
 }
 
-// 16-bit stereo WAV with triangular dither
+// local date and time, compact: 20261215-1641
+function stamp(d) { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; }
+const fileName = info => `sj-${info.seed}-${info.created}.wav`;
+
+// the comment embedded in a WAV: a few readable lines, then a "settings: {...}" line of JSON that render() accepts
+function commentFor(i) {
+  const secs = Math.round(i.seconds), ev = Object.entries(i.events).map(([k, v]) => typeof v === 'object' ? [k, Object.entries(v).map(([a, b]) => `${b} ${a}`).join(', ')] : [k, v]).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
+  return [
+    `smooth-jazz ${i.version} | seed ${i.seed} | ${i.key} | ${i.bpm} bpm | ${i.bars} bars | ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} | ${i.created}`,
+    `layers: ${i.layers.map(l => `${l} ${i.settings.layers[l]}`).join(', ')}`,
+    `chords: ${i.chords.map(c => `${c.chord} at bar ${c.bar + 1}`).join(', ')}`,
+    `events: ${ev.join('; ')}`,
+    `settings: ${JSON.stringify(i.settings)}`,
+  ].join('\n');
+}
+// a RIFF LIST/INFO chunk (ISFT = software, ICMT = comment). It goes after the audio, so the audio is untouched.
+function infoChunk(info) {
+  const bytes = [], str = s => { for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); bytes.push(c < 128 ? c : 63); } }, u32 = n => bytes.push(n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255);
+  str('INFO');
+  for (const [id, s] of [['ISFT', 'smooth-jazz ' + info.version], ['ICMT', commentFor(info)]]) { str(id); u32(s.length + 1); str(s); bytes.push(0); if (bytes.length & 1) bytes.push(0); }
+  const body = bytes.splice(0); str('LIST'); u32(body.length); return Uint8Array.from(bytes.concat(body));
+}
+
+// 16-bit stereo WAV with triangular dither; the piece's info is embedded when there is any
 function toWav(out, seed = 0) {
-  const { L, R, sr } = out, n = L.length, buf = new ArrayBuffer(44 + n * 4), v = new DataView(buf), d = RNG(hash32(seed, 7777));
+  const { L, R, sr } = out, n = L.length, tail = out.info ? infoChunk(out.info) : new Uint8Array(0), buf = new ArrayBuffer(44 + n * 4 + tail.length), v = new DataView(buf), d = RNG(hash32(seed, 7777));
   const str = (p, s) => { for (let i = 0; i < s.length; i++) v.setUint8(p + i, s.charCodeAt(i)); };
-  str(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 4 + tail.length, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
   v.setUint32(24, sr, true); v.setUint32(28, sr * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 4, true);
   for (let i = 0, p = 44; i < n; i++) for (const x of [L, R]) { const s = Math.round(x[i] * 32767 + d.random() - .5 + d.random() - .5); v.setInt16(p, s < -32768 ? -32768 : s > 32767 ? 32767 : s, true); p += 2; }
+  new Uint8Array(buf).set(tail, 44 + n * 4);
   return buf;
 }
 
-const API = { VERSION, LAYERS, DEFAULTS, NOTE_NAMES, CHUNK, Stream, render, toWav, normalizeOptions };
+const API = { VERSION, LAYERS, DEFAULTS, NOTE_NAMES, CHUNK, Stream, render, toWav, fileName, normalizeOptions };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 else root.SmoothJazz = API;
 
@@ -1340,9 +1366,10 @@ $('render').onclick = () => {
       $('render').disabled = false; $('prog').style.width = '100%';
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(new Blob([m.wav], { type: 'audio/wav' }));
-      const i = m.info, name = `smooth-jazz_${i.seed}_${i.bpm}bpm_${i.key.replace(' ', '-').replace('#', 'sharp')}.wav`;
+      const i = m.info, name = SJ.fileName(i);
       $('player').src = url; $('save').href = url; lastWav = m.wav; lastName = name;
-      $('save').style.display = FRAMED ? 'none' : ''; $('savezip').style.display = FRAMED ? '' : 'none';   // a framed page (an artifact) saves through the downloads capability, as a zip $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
+      $('save').style.display = FRAMED ? 'none' : ''; $('savezip').style.display = FRAMED ? '' : 'none';   // a framed page (an artifact) saves through the downloads capability, as a zip
+      $('save').download = name; $('save').textContent = 'Save WAV  (' + name + ')';
       $('result').style.display = 'block';
       $('msg').textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(1)} s.`;
       const mins = Math.floor(i.seconds / 60), secs = Math.round(i.seconds % 60);

@@ -23,6 +23,6 @@ opt.layers = layers;
 const res = SJ.render(opt, (m, f) => process.stderr.write(`\r${String(Math.round(f * 100)).padStart(3)}%  ${m.padEnd(24)}`));
 process.stderr.write('\n');
 mkdirSync(out, { recursive: true });
-const name = `smooth-jazz_${res.info.seed}_${res.info.bpm}bpm.wav`;
+const name = SJ.fileName(res.info);
 writeFileSync(join(out, name), Buffer.from(SJ.toWav(res, res.info.seed)));
 console.log(JSON.stringify({ file: join(out, name), ...res.info, chords: undefined }, null, 1));

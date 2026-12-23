@@ -17,6 +17,11 @@ Settings are remembered in that browser.
 - **Render** makes a fixed length (the first N bars of the same stream, faded out) to listen to and **Save WAV**.
   In the artifact version, saving gives the WAV inside a zip.
 
+Files are named `sj-[seed]-[date]-[time].wav`, e.g. `sj-112358-20261215-1641.wav` (local time when the render finished).
+Each WAV also carries a comment with everything about the piece, including the settings to make it again. To read it:
+
+    tail -c 3000 sj-112358-20261215-1641.wav | strings
+
 From the terminal (Node 18 or newer):
 
     node bin/render.mjs --seed 7 --seconds 360 --bpm 140 --key D --scale minor --out renders/
